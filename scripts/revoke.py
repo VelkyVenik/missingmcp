@@ -146,6 +146,16 @@ def main():
     if args.purge:
         print("Reminder: also delete the person in PostHog "
               "(EU project → People) to complete the off-boarding.")
+    if args.purge and adapter == "whoop":
+        # The purge drops our only handle on the member's WHOOP grant, but the
+        # grant itself (and its slot under the app tier's member cap) stays at
+        # WHOOP. The WHOOP_MEMBER_CAP gate and the report's slot line count our
+        # account rows, so they now undercount by one until the member
+        # disconnects the app in WHOOP (or the grant is revoked via
+        # DELETE /developer/v2/user/access before purging).
+        print("WARNING: the WHOOP grant is NOT revoked at WHOOP — this member "
+              "still holds a slot under WHOOP_MEMBER_CAP, but the gate and "
+              "`mmcp report` no longer count it.")
 
 
 if __name__ == "__main__":
