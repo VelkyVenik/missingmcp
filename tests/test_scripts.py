@@ -144,6 +144,117 @@ def test_revoke_purge_removes_account_and_usage(seeded_db, capsys, monkeypatch):
     conn.close()
 
 
+def _whoop_db(tmp_path, fake, monkeypatch, expires_in=3600, token_valid=True):
+    """One whoop account whose stored grant points at the fake WHOOP upstream,
+    plus the gateway env revoke.py's WHOOP path reads."""
+    import json
+    import time
+    for k, v in {"GATEWAY_SECRET": SECRET, "DATA_DIR": str(tmp_path),
+                 "WHOOP_CLIENT_ID": "cid-1", "WHOOP_CLIENT_SECRET": "sec-1",
+                 "WHOOP_API_BASE": f"http://127.0.0.1:{fake.port}"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("POSTHOG_API_KEY", raising=False)
+    path = str(tmp_path / "gateway.db")
+    conn = store.init_db(path)
+    blob = {"access_token": "at-old", "refresh_token": "rt-old",
+            "expires_at": int(time.time()) + expires_in}
+    if token_valid:
+        fake.valid_tokens.add("at-old")
+    store.upsert_account(conn, "whoop", "w@example.com", json.dumps(blob), SECRET)
+    store.create_client(conn, "client-1", "h", ["https://claude.ai/cb"], "Claude", "whoop")
+    store.create_access_token(conn, "ee55" + "0" * 60, "whoop", "w@example.com", "client-1")
+    store.record_usage(conn, "whoop", "w@example.com", "get_recovery")
+    conn.close()
+    return path
+
+
+def _whoop_rows(path):
+    conn = sqlite3.connect(path)
+    out = {t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE adapter='whoop'").fetchone()[0]
+           for t in ("accounts", "access_tokens", "tool_usage")}
+    conn.close()
+    return out
+
+
+def _deletes(fake):
+    return [c for c in fake.calls if c[0] == "DELETE"]
+
+
+def test_revoke_purge_whoop_revokes_the_grant_at_whoop_first(tmp_path, fake_whoop,
+                                                              capsys, monkeypatch):
+    """A local purge alone would leave the member's slot under WHOOP's member
+    cap occupied while the gate and report stop counting it."""
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch)
+    out = run_script("revoke", ["--db", db, "--account", "whoop:w@example.com", "--purge"],
+                     capsys, monkeypatch)
+    assert "Revoked the grant at WHOOP" in out and "WARNING" not in out
+    assert [c[1] for c in _deletes(fake_whoop)] == ["/developer/v2/user/access"]
+    assert _whoop_rows(db) == {"accounts": 0, "access_tokens": 0, "tool_usage": 0}
+
+
+def test_revoke_purge_whoop_refreshes_a_rejected_token_before_revoking(tmp_path, fake_whoop,
+                                                                       capsys, monkeypatch):
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch, token_valid=False)
+    out = run_script("revoke", ["--db", db, "--account", "whoop:w@example.com", "--purge"],
+                     capsys, monkeypatch)
+    assert "Revoked the grant at WHOOP" in out
+    assert len(_deletes(fake_whoop)) == 2          # 401 → forced refresh → retried
+    assert _whoop_rows(db)["accounts"] == 0
+
+
+def test_revoke_purge_whoop_stops_when_whoop_does_not_confirm(tmp_path, fake_whoop,
+                                                              capsys, monkeypatch):
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch)
+    fake_whoop.revoke_status = 500
+    with pytest.raises(SystemExit) as e:
+        run_script("revoke", ["--db", db, "--account", "whoop:w@example.com", "--purge"],
+                   capsys, monkeypatch)
+    assert "NOT purged" in str(e.value) and "HTTP 500" in str(e.value)
+    # Devices are logged out, but the account (our handle on the grant) stays.
+    assert _whoop_rows(db) == {"accounts": 1, "access_tokens": 0, "tool_usage": 1}
+
+
+def test_revoke_purge_whoop_keep_grant_purges_locally_with_a_warning(tmp_path, fake_whoop,
+                                                                     capsys, monkeypatch):
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch)
+    fake_whoop.revoke_status = 500
+    out = run_script("revoke", ["--db", db, "--account", "whoop:w@example.com", "--purge",
+                                "--keep-whoop-grant"], capsys, monkeypatch)
+    assert "WARNING: the WHOOP grant is NOT revoked" in out
+    assert _whoop_rows(db)["accounts"] == 0
+
+
+def test_revoke_purge_whoop_grant_already_gone(tmp_path, fake_whoop, capsys, monkeypatch):
+    """Refresh → invalid_grant: the member disconnected at WHOOP, the slot is free."""
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch, expires_in=-10)
+    fake_whoop.refresh_fails = True
+    out = run_script("revoke", ["--db", db, "--account", "whoop:w@example.com", "--purge"],
+                     capsys, monkeypatch)
+    assert "already gone at WHOOP" in out
+    assert not _deletes(fake_whoop)
+    assert _whoop_rows(db) == {"accounts": 0, "access_tokens": 0, "tool_usage": 0}
+
+
+def test_revoke_purge_whoop_ambiguous_refresh_error_does_not_purge(tmp_path, fake_whoop,
+                                                                   capsys, monkeypatch):
+    """A refresh failure other than invalid_grant says nothing about the grant —
+    it may still hold a slot, so the purge stops."""
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch, expires_in=-10)
+    fake_whoop.refresh_fails = True
+    fake_whoop.refresh_fail_error = "server_error"
+    with pytest.raises(SystemExit):
+        run_script("revoke", ["--db", db, "--account", "whoop:w@example.com", "--purge"],
+                   capsys, monkeypatch)
+    assert _whoop_rows(db)["accounts"] == 1
+
+
+def test_revoke_without_purge_never_calls_whoop(tmp_path, fake_whoop, capsys, monkeypatch):
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch)
+    run_script("revoke", ["--db", db, "--account", "whoop:w@example.com"], capsys, monkeypatch)
+    assert not fake_whoop.calls
+    assert _whoop_rows(db) == {"accounts": 1, "access_tokens": 0, "tool_usage": 1}
+
+
 def test_revoke_device_accepts_pasted_prefix_with_ellipsis(seeded_db, capsys, monkeypatch):
     out = run_script("revoke", ["--db", seeded_db, "--device", "aa110000…"],
                      capsys, monkeypatch)                  # pasted straight from status.py
