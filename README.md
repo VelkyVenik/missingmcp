@@ -170,6 +170,7 @@ Set via environment (or `.env`). See [`.env.example`](.env.example).
 | `OPERATOR_URL` | no | — | Homepage the operator name links to (footer, trust notes). Unset → plain text. |
 | `WHOOP_CLIENT_ID` / `WHOOP_CLIENT_SECRET` | no | — | Credentials of your WHOOP developer app (see WHOOP connector setup); both unset ⇒ the whoop connector is disabled. |
 | `WHOOP_API_BASE` | no | `https://api.prod.whoop.com` | WHOOP API origin; override only for testing. |
+| `WHOOP_MEMBER_CAP` | no | `100` | Connected-member limit of your WHOOP app's tier (Build 100, Growth 1,000). WHOOP enforces it silently — new members get "Session Expired" at WHOOP — so at the cap the authorize step shows a "full" page instead (with a link through for members re-authorizing), logs `upstream-oauth-full`, and `daily_report.py` flags slot use from 90 %. Raise it when WHOOP approves a higher tier; `0` disables. |
 | `CAR_SKODA_API_BASE` | no | `https://public.api.connect.skoda-auto.cz` | Škoda Public API origin for the car connector; override only for testing. |
 | `CAR_BMW_AUTH_BASE` | no | `https://customer.bmwgroup.com/gcdm/oauth` | BMW CarData OAuth (device code + token) origin for the car connector; override only for testing. |
 | `CAR_BMW_API_BASE` | no | `https://api-cardata.bmwgroup.com` | BMW CarData customer API origin for the car connector; override only for testing. |

@@ -394,6 +394,13 @@ def prune_daily_activity(conn, keep_days: int = ACTIVITY_KEEP_DAYS) -> int:
     return cur.rowcount
 
 
+def count_accounts(conn, adapter: str) -> int:
+    """Accounts with a stored blob for one adapter (PK-prefix scan) — for an
+    upstream-OAuth adapter, the slots it holds at the provider."""
+    return conn.execute("SELECT COUNT(*) FROM accounts WHERE adapter=?",
+                        (adapter,)).fetchone()[0]
+
+
 def total_accounts_by_adapter(conn) -> dict:
     """Cumulative account count per adapter."""
     rows = conn.execute(
