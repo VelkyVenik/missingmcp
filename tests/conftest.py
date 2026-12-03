@@ -242,6 +242,8 @@ class FakeWhoopUpstream(_FakeHttpServer):
       - reject_data_auth: data endpoints answer 401 regardless of token
       - data_status: force this status from data endpoints (e.g. 429, 500)
       - profile: the /v2/user/profile/basic payload
+      - revoke_status: force this status from DELETE /v2/user/access; by default
+        a valid Bearer gets 204 and every token is invalidated (grant gone)
     """
 
     def __init__(self):
@@ -251,6 +253,7 @@ class FakeWhoopUpstream(_FakeHttpServer):
         self.refresh_fail_error = "invalid_grant"
         self.reject_data_auth = False
         self.data_status = None
+        self.revoke_status = None
         self.mint = 0
         self.profile = {"user_id": 123, "email": "User@Example.com",
                         "first_name": "Test", "last_name": "User"}
@@ -288,6 +291,20 @@ class FakeWhoopUpstream(_FakeHttpServer):
                     return self._send_json(up.refresh_fail_status,
                                            {"error": up.refresh_fail_error})
                 self._send_json(200, up._next_pair())
+
+            def do_DELETE(self):
+                up.calls.append(("DELETE", self.path, dict(self.headers), b""))
+                if self.path != "/developer/v2/user/access":
+                    return self._send_json(404, {"error": "not_found"})
+                if up.revoke_status:
+                    return self._send_json(up.revoke_status, {"error": "forced"})
+                token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+                if token not in up.valid_tokens:
+                    return self._send_json(401, {"error": "unauthorized"})
+                up.valid_tokens.clear()
+                up.refresh_fails = True        # the grant is gone: refresh → invalid_grant
+                self.send_response(204)
+                self.end_headers()
 
             def do_GET(self):
                 up.calls.append(("GET", self.path, dict(self.headers), b""))

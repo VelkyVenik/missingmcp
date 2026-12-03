@@ -22,6 +22,17 @@ class WhoopAuthError(Exception):
     as a re-auth 401 with the RFC 9728 challenge."""
 
 
+class WhoopGrantRevoked(WhoopAuthError):
+    """The refresh answered invalid_grant: the member's grant is gone at WHOOP
+    (they disconnected the app, or the rotation was lost for good). The stored
+    blob has already been purged by ensure_fresh."""
+
+
+class WhoopRevokeFailed(Exception):
+    """WHOOP did not confirm revoking the member's grant (non-2xx, network). The
+    grant — and its slot under the app tier's member cap — may still exist."""
+
+
 def _blob_from_token_response(tok: dict) -> dict:
     return {
         "access_token": tok["access_token"],
@@ -108,6 +119,32 @@ class WhoopApi:
             payload = {"raw": r.text}
         return r.status_code, payload
 
+    async def revoke_access(self, conn, account_key: str, blob: dict) -> int:
+        """Revoke the member's grant at WHOOP (DELETE /v2/user/access), which
+        frees their slot under the app tier's member cap — deleting only our
+        account row leaves it occupied. Refreshes first if needed (persisted,
+        like every refresh) and retries once on a 401. Returns the 2xx status.
+        Raises WhoopGrantRevoked when the grant is already gone, WhoopAuthError
+        when the tokens can't be made valid, WhoopRevokeFailed otherwise."""
+        blob = await self.ensure_fresh(conn, account_key, blob)
+        status = await self._delete_access(blob)
+        if status == 401:
+            blob = await self.ensure_fresh(conn, account_key, blob, force=True)
+            status = await self._delete_access(blob)
+        if status not in (200, 204):
+            raise WhoopRevokeFailed(f"WHOOP answered HTTP {status}")
+        log("whoop-access-revoked", account=account_key)
+        return status
+
+    async def _delete_access(self, blob: dict) -> int:
+        try:
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S) as client:
+                r = await client.delete(self._data_url("/v2/user/access"),
+                                        headers={"Authorization": f"Bearer {blob['access_token']}"})
+        except httpx.HTTPError as e:
+            raise WhoopRevokeFailed(f"WHOOP unreachable: {type(e).__name__}") from e
+        return r.status_code
+
     async def ensure_fresh(self, conn, account_key: str, blob: dict,
                            force: bool = False) -> dict:
         orig_token = blob["access_token"]
@@ -146,7 +183,7 @@ class WhoopApi:
                     store.delete_account(conn, "whoop", account_key)
                     store.revoke_account(conn, "whoop", account_key)
                     log_warn("whoop-account-revoked", account=account_key)
-                    raise WhoopAuthError("WHOOP access was revoked")
+                    raise WhoopGrantRevoked("WHOOP access was revoked")
                 log_warn("whoop-refresh-failed", account=account_key,
                          status=r.status_code)
                 raise WhoopAuthError("WHOOP token refresh failed")

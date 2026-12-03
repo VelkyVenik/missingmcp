@@ -254,6 +254,9 @@ python scripts/revoke.py --list                       # accounts + token counts
 python scripts/revoke.py --account [<adapter>:]<key>  # kill-switch: revoke ALL the
                                                       #   account's tokens (bare key = garmin)
 python scripts/revoke.py --account <key> --purge      # + delete stored account & usage
+                                                      #   (whoop: revokes the grant AT WHOOP first,
+                                                      #   freeing the member-cap slot; stops if WHOOP
+                                                      #   doesn't confirm — --keep-whoop-grant overrides)
 python scripts/revoke.py --device <hash-prefix>       # revoke ONE device (prefix from status.py)
 python scripts/usage.py                               # per-account tool usage + leaderboard
 python scripts/usage.py --account [<adapter>:]<key>   # one account's per-tool breakdown
