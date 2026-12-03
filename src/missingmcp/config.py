@@ -39,6 +39,7 @@ class Config:
     whoop_client_id: str
     whoop_client_secret: str
     whoop_api_base: str           # tests/staging override; both OAuth and data URLs derive from it
+    whoop_member_cap: int         # WHOOP app tier's connected-member cap; 0 = no gate
     # car adapter (adapters/car), always registered; Škoda Public API base, tests/staging override.
     car_skoda_api_base: str
     car_bmw_auth_base: str        # BMW CarData OAuth (device flow + token)
@@ -65,6 +66,15 @@ def mail_daily_cap(env: Mapping[str, str]) -> int:
     without the full load_config (which demands GATEWAY_SECRET). A new
     Cloudflare account starts at 200/day; the default leaves headroom."""
     return int(env.get("MAIL_DAILY_CAP", "180"))
+
+
+def whoop_member_cap(env: Mapping[str, str]) -> int:
+    """WHOOP_MEMBER_CAP — the connected-member limit of the WHOOP developer
+    app's tier (Build 100, Growth 1,000). WHOOP enforces it silently: once full,
+    a new member gets "Session Expired" at WHOOP's sign-in and never reaches our
+    callback. Own helper so scripts/daily_report.py reads the same value without
+    load_config. 0 disables the gate and the report line."""
+    return max(0, int(env.get("WHOOP_MEMBER_CAP", "100")))
 
 
 _TRUE = ("1", "true", "yes", "on")
@@ -148,6 +158,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         whoop_client_id=env.get("WHOOP_CLIENT_ID", ""),
         whoop_client_secret=env.get("WHOOP_CLIENT_SECRET", ""),
         whoop_api_base=env.get("WHOOP_API_BASE", "https://api.prod.whoop.com").rstrip("/"),
+        whoop_member_cap=whoop_member_cap(env),
         car_skoda_api_base=env.get("CAR_SKODA_API_BASE",
                                    "https://public.api.connect.skoda-auto.cz").rstrip("/"),
         car_bmw_auth_base=env.get("CAR_BMW_AUTH_BASE",

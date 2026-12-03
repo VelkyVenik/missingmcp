@@ -21,6 +21,10 @@ class WhoopAdapter:
     def __init__(self, config):
         self.forward = WhoopLocalForward(config)
         self.api = self.forward.api
+        # Optional upstream-OAuth hook (probed with getattr in oauth.py): the
+        # WHOOP app tier's member cap. At the cap, authorize shows our own
+        # "full" page instead of WHOOP's misleading "Session Expired".
+        self.member_cap = config.whoop_member_cap
 
     # --- upstream-OAuth login shape ------------------------------------------
     def authorize_redirect_url(self, state_id: str) -> str:

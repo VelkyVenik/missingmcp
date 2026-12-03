@@ -15,10 +15,14 @@ from . import store
 _UTC_FMT = "%Y-%m-%d %H:%M:%S"   # matches SQLite datetime('now')
 
 
-def build_report(conn, now: datetime) -> dict:
+SLOT_WARN = 0.9   # flag an upstream member cap from 90 % full
+
+
+def build_report(conn, now: datetime, caps: dict | None = None) -> dict:
     """Per-adapter counts for the UTC day before `now` (tz-aware): new accounts,
     accounts that invoked a tool, total accounts, and the 7-day (incl. that day)
-    new and active counts."""
+    new and active counts. `caps` ({adapter: member cap}) adds the current
+    slot use of upstream apps whose provider caps connected members (WHOOP)."""
     today0 = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     day0 = today0 - timedelta(days=1)
     week0 = day0 - timedelta(days=6)
@@ -33,10 +37,13 @@ def build_report(conn, now: datetime) -> dict:
     keys = ("new", "active", "total", "new_week", "active_week")
     src = dict(zip(keys, (new, active, total, new_week, active_week)))
     per = {a: {k: src[k].get(a, 0) for k in keys} for a in adapters}
+    slots = {a: {"used": total.get(a, 0), "cap": cap}
+             for a, cap in sorted((caps or {}).items()) if cap}
     return {
         "date": day,
         "adapters": per,
         "totals": {k: sum(v[k] for v in per.values()) for k in keys},
+        "slots": slots,
     }
 
 
@@ -53,6 +60,14 @@ def render_text(report: dict) -> str:
     lines.append(
         f"*Total: +{t['new']} new · {t['active']} active · {t['total']} users*  "
         f"_(7d: +{t['new_week']} new · {t['active_week']} active)_")
+    for a, s in report.get("slots", {}).items():
+        pct = s["used"] / s["cap"]
+        line = f"{a.capitalize()} slots: {s['used']}/{s['cap']} ({pct:.0%})"
+        if s["used"] >= s["cap"]:
+            line = f"⚠️ {line} — FULL: new members can't connect"
+        elif pct >= SLOT_WARN:
+            line = f"⚠️ {line} — nearly full"
+        lines.append(line)
     return "\n".join(lines)
 
 

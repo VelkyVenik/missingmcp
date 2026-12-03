@@ -241,6 +241,9 @@ async def authorize_get(request, adapter, state, conn, config) -> HTMLResponse |
     if params["code_challenge_method"] != "S256" or not params["code_challenge"]:
         return HTMLResponse("PKCE S256 required", status_code=400)
     if is_upstream_oauth(adapter):
+        full = _member_cap_page(request, adapter, conn, config)
+        if full is not None:
+            return full
         # No form of ours: stash Claude's OAuth params (same one-time TTL stash
         # as MFA, pending=None) and send the user to the provider. The stash id
         # rides in the provider's `state` and doubles as callback CSRF.
@@ -484,6 +487,33 @@ async def token_exchange(request, conn, config) -> JSONResponse:
     if config.access_token_ttl:
         resp["expires_in"] = config.access_token_ttl
     return JSONResponse(resp)
+
+
+def _member_cap_page(request, adapter, conn, config) -> HTMLResponse | None:
+    """Our own "full" page when the upstream app's member cap is reached
+    (adapter's optional `member_cap`, probed with getattr). WHOOP enforces its
+    tier cap silently — a new member gets "Session Expired" at WHOOP and never
+    reaches our callback, so without this the outage is invisible in our logs
+    (2026-11-05..12-03). Our account count is only an approximation of the
+    upstream's (a WHOOP-side revoke is noticed at the next refresh), and an
+    already-connected member re-authorizing doesn't take a new slot, so the
+    page links through: `continue=1` skips the gate. Returns None to proceed."""
+    cap = getattr(adapter, "member_cap", 0) or 0
+    if not cap or request.query_params.get("continue") == "1":
+        return None
+    accounts = store.count_accounts(conn, adapter.name)
+    if accounts < cap:
+        return None
+    log_warn("upstream-oauth-full", adapter=adapter.name, accounts=accounts, cap=cap)
+    cont = (f"/{adapter.name}/oauth/authorize?"
+            + urlencode([*request.query_params.multi_items(), ("continue", "1")]))
+    body = _fill(pages.render_page("upstream_full.html",
+                                   f"Connect {adapter.display_name} — MissingMCP",
+                                   noindex=True),
+                 {"DISPLAY_NAME": adapter.display_name, "CONTINUE_URL": cont,
+                  **_operator_fields(config)}
+                 ).replace("{OPERATOR}", pages.operator_html(config))
+    return HTMLResponse(body, status_code=200)
 
 
 def _upstream_error(config, adapter, message: str) -> HTMLResponse:

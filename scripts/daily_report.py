@@ -2,7 +2,8 @@
 """Daily user-stats report for the MCP gateway (reads the DB read-only).
 
 Yesterday's new / active / total users per connector, plus a 7-day new count
-(`missingmcp.report.build_report` / `render_text`), printed to stdout. On hydra
+(`missingmcp.report.build_report` / `render_text`), printed to stdout; where the
+WHOOP connector runs, also its member-cap slot use (WHOOP_MEMBER_CAP). On hydra
 it runs as `sudo mmcp report`, which the Grok bot reads for its daily status.
 
 Usage:
@@ -22,6 +23,7 @@ from datetime import datetime, timezone
 # when installed (Docker/uv).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from missingmcp import report as report_mod  # noqa: E402
+from missingmcp.config import whoop_member_cap  # noqa: E402
 
 
 def resolve_db() -> str:
@@ -56,7 +58,11 @@ def main():
 
     conn = report_mod.open_ro(db_path)
     try:
-        rep = report_mod.build_report(conn, now)
+        # Slot line only where the connector runs (it is registered only with
+        # its client credentials) — same env the gateway container reads.
+        caps = ({"whoop": whoop_member_cap(os.environ)}
+                if os.environ.get("WHOOP_CLIENT_ID") else {})
+        rep = report_mod.build_report(conn, now, caps)
     finally:
         conn.close()
     print(report_mod.render_text(rep))

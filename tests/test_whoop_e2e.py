@@ -129,3 +129,41 @@ def test_without_credentials_whoop_is_absent():
     assert client.get("/whoop", follow_redirects=False).status_code == 404
     # garmin is untouched either way
     assert client.get("/.well-known/oauth-authorization-server/garmin").status_code == 200
+
+
+def _authorize(client, reg, extra=None):
+    _verifier, challenge = _pkce()
+    return client.get("/whoop/oauth/authorize", params={
+        "client_id": reg["client_id"], "redirect_uri": "https://claude.ai/cb",
+        "state": "cl", "code_challenge": challenge, "code_challenge_method": "S256",
+        **(extra or {})}, follow_redirects=False)
+
+
+def test_member_cap_shows_full_page_instead_of_sending_to_whoop(fake_whoop, tmp_path):
+    """WHOOP enforces its tier cap silently ("Session Expired" at WHOOP, no
+    callback), so at the cap the gateway shows its own page — with a link
+    through for members who are only re-authorizing."""
+    cfg = load_config({**BASE_ENV, "DB_PATH": str(tmp_path / "gw.db"),
+                       "WHOOP_CLIENT_ID": "cid-1", "WHOOP_CLIENT_SECRET": "sec-1",
+                       "WHOOP_MEMBER_CAP": "1",
+                       "WHOOP_API_BASE": f"http://127.0.0.1:{fake_whoop.port}"})
+    client = TestClient(build_app(cfg))
+    _token, reg = _connect(client)          # fills the only slot
+    r = _authorize(client, reg)
+    assert r.status_code == 200
+    assert "full right now" in r.text and "Session Expired" in r.text
+    assert "/whoop/oauth/authorize?" in r.text and "continue=1" in r.text
+    # The link through still reaches WHOOP (an existing member keeps their slot).
+    r = _authorize(client, reg, {"continue": "1"})
+    assert r.status_code == 302
+    assert r.headers["location"].startswith(f"http://127.0.0.1:{fake_whoop.port}/oauth/oauth2/auth")
+
+
+def test_member_cap_zero_disables_the_gate(fake_whoop, tmp_path):
+    cfg = load_config({**BASE_ENV, "DB_PATH": str(tmp_path / "gw.db"),
+                       "WHOOP_CLIENT_ID": "cid-1", "WHOOP_CLIENT_SECRET": "sec-1",
+                       "WHOOP_MEMBER_CAP": "0",
+                       "WHOOP_API_BASE": f"http://127.0.0.1:{fake_whoop.port}"})
+    client = TestClient(build_app(cfg))
+    _token, reg = _connect(client)
+    assert _authorize(client, reg).status_code == 302

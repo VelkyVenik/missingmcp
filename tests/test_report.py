@@ -92,3 +92,23 @@ def test_open_ro_handles_special_chars_in_path(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_slot_line_flags_a_nearly_full_and_a_full_member_cap():
+    conn = store.init_db(":memory:")
+    _seed(conn)                                    # 1 whoop account
+    r = report.build_report(conn, NOW, {"whoop": 1})
+    assert r["slots"] == {"whoop": {"used": 1, "cap": 1}}
+    assert "⚠️ Whoop slots: 1/1 (100%) — FULL: new members can't connect" in report.render_text(r)
+    near = report.render_text({**r, "slots": {"whoop": {"used": 92, "cap": 100}}})
+    assert "⚠️ Whoop slots: 92/100 (92%) — nearly full" in near
+    ok = report.render_text({**r, "slots": {"whoop": {"used": 50, "cap": 1000}}})
+    assert "Whoop slots: 50/1000 (5%)" in ok and "⚠️" not in ok
+
+
+def test_no_caps_no_slot_line():
+    conn = store.init_db(":memory:")
+    _seed(conn)
+    r = report.build_report(conn, NOW)
+    assert r["slots"] == {}
+    assert "slots" not in report.render_text(r)
