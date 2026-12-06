@@ -546,3 +546,18 @@ def test_usage_buffer_drops_counts_of_purged_account(conn):
     buf.flush(conn)
     assert [r[0] for r in conn.execute("SELECT account_key FROM tool_usage")] == ["me@x.cz"]
     assert buf.pending() == 0
+
+
+def test_init_db_adds_refresh_columns_to_an_old_db(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "old.db")
+    old = sqlite3.connect(db)
+    old.execute("CREATE TABLE access_tokens (token_hash TEXT PRIMARY KEY, adapter TEXT NOT NULL, "
+                "account_key TEXT NOT NULL, client_id TEXT, created_at TEXT, last_used TEXT, "
+                "expires_at INTEGER)")
+    old.execute("INSERT INTO access_tokens (token_hash, adapter, account_key) VALUES ('h', 'garmin', 'a')")
+    old.commit(); old.close()
+    conn = store.init_db(db)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(access_tokens)")}
+    assert {"refresh_hash", "refresh_expires_at"} <= cols
+    assert store.account_key_for_token_hash(conn, "h") == ("garmin", "a")   # old grants keep working

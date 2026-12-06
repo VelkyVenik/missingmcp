@@ -21,6 +21,11 @@ def _login_failed(adapter, reason: str) -> None:
                       properties={"adapter": adapter.name, "reason": reason})
 
 
+def _grant_types(config) -> list[str]:
+    return (["authorization_code", "refresh_token"] if config.refresh_token_ttl
+            else ["authorization_code"])
+
+
 def metadata(config, adapter) -> dict:
     base = f"{config.public_url}/{adapter.name}"
     return {
@@ -29,7 +34,7 @@ def metadata(config, adapter) -> dict:
         "token_endpoint": f"{base}/oauth/token",
         "registration_endpoint": f"{base}/oauth/register",
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": _grant_types(config),
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["client_secret_post"],
     }
@@ -460,7 +465,8 @@ async def token_exchange(request, conn, config) -> JSONResponse:
     form = await request.form()
     log("token-exchange", grant_type=form.get("grant_type", ""),
         client_id=form.get("client_id", ""), redirect_uri=form.get("redirect_uri", ""))
-    if form.get("grant_type") != "authorization_code":
+    grant = form.get("grant_type")
+    if grant not in _grant_types(config):
         log_error("token-bad-grant", grant_type=form.get("grant_type", ""))
         return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
     client = store.get_client(conn, form.get("client_id", ""))
@@ -469,6 +475,8 @@ async def token_exchange(request, conn, config) -> JSONResponse:
     ):
         log_error("token-invalid-client", client_known=client is not None)
         return JSONResponse({"error": "invalid_client"}, status_code=401)
+    if grant == "refresh_token":
+        return _refresh(conn, config, form)
     row = store.consume_code(conn, store.hash_token(form.get("code", "")))
     if row is None:
         log_error("token-invalid-grant", reason="code_not_found_or_expired")
@@ -479,14 +487,44 @@ async def token_exchange(request, conn, config) -> JSONResponse:
     if not security.verify_pkce(form.get("code_verifier", ""), row["code_challenge"], row["code_challenge_method"]):
         log_error("token-invalid-grant", reason="pkce_mismatch")
         return JSONResponse({"error": "invalid_grant"}, status_code=400)
-    token = security.new_secret(32)
+    token, refresh = security.new_secret(32), _new_refresh(config)
     store.create_access_token(conn, store.hash_token(token), row["adapter"], row["account_key"],
-                              form.get("client_id"), ttl=config.access_token_ttl)
+                              form.get("client_id"), ttl=config.access_token_ttl,
+                              refresh_hash=refresh and store.hash_token(refresh),
+                              refresh_ttl=config.refresh_token_ttl)
     log("token-issued", account_key=row["account_key"])
+    return _token_response(config, token, refresh)
+
+
+def _new_refresh(config) -> str | None:
+    return security.new_secret(32) if config.refresh_token_ttl else None
+
+
+def _token_response(config, token: str, refresh: str | None) -> JSONResponse:
     resp = {"access_token": token, "token_type": "Bearer"}
     if config.access_token_ttl:
         resp["expires_in"] = config.access_token_ttl
-    return JSONResponse(resp)
+    if refresh:
+        resp["refresh_token"] = refresh
+    # RFC 6749 §5.1: token responses must not be cached.
+    return JSONResponse(resp, headers={"Cache-Control": "no-store"})
+
+
+def _refresh(conn, config, form) -> JSONResponse:
+    """grant_type=refresh_token: rotate the grant — new access + refresh token,
+    the presented pair is dead. Without it, every device was logged out when
+    its access token hit ACCESS_TOKEN_TTL_DAYS, active or not (2026-12: the
+    September sign-up wave expiring one by one)."""
+    token, refresh = security.new_secret(32), security.new_secret(32)
+    result = store.rotate_refresh_token(
+        conn, store.hash_token(form.get("refresh_token", "")), form.get("client_id", ""),
+        store.hash_token(token), store.hash_token(refresh),
+        config.access_token_ttl, config.refresh_token_ttl)
+    if isinstance(result, str):
+        log_error("token-invalid-grant", reason=result)
+        return JSONResponse({"error": "invalid_grant"}, status_code=400)
+    log("token-refreshed", adapter=result[0], account_key=result[1])
+    return _token_response(config, token, refresh)
 
 
 def _member_cap_page(request, adapter, conn, config) -> HTMLResponse | None:

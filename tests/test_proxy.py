@@ -363,3 +363,18 @@ def test_rpc_failed_assembles_multiline_sse_events():
            b"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\r\n"
            b"data:  \"result\":{\"content\":[],\"isError\":true}}\r\n\r\n")
     assert _rpc_failed(raw, "text/event-stream") is True
+
+
+def test_reauth_makes_the_grant_non_refreshable(tmp_path, fake_worker):
+    # The upstream session is dead: a refresh must not mint a token for it
+    # again (refresh → 401 loop) — the client has to run a full sign-in.
+    conn = store.init_db(":memory:")
+    cfg = _cfg(tmp_path, fake_worker)
+    store.create_access_token(conn, store.hash_token("tok-r"), "garmin", "me@x.cz", "c1",
+                              ttl=3600, refresh_hash=store.hash_token("rt"), refresh_ttl=3600)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=lambda *a: FakeProc())
+    r = _app(conn, mgr, cfg).post("/mcp", json={"jsonrpc": "2.0", "method": "initialize"},
+                                  headers={"Authorization": "Bearer tok-r"})  # no account blob
+    assert r.status_code == 401 and "resource_metadata" in r.headers["www-authenticate"]
+    assert store.rotate_refresh_token(conn, store.hash_token("rt"), "c1", "a", "b", 60, 60) \
+        == "refresh_not_found_or_expired"

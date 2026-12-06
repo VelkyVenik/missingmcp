@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS access_tokens (
     client_id   TEXT,
     created_at  TEXT DEFAULT (datetime('now')),
     last_used   TEXT,
-    expires_at  INTEGER
+    expires_at  INTEGER,
+    refresh_hash       TEXT,
+    refresh_expires_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS oauth_clients (
     client_id          TEXT PRIMARY KEY,
@@ -237,6 +239,14 @@ def init_db(db_path: str) -> sqlite3.Connection:
     if "expires_at" not in cols:
         conn.execute("ALTER TABLE access_tokens ADD COLUMN expires_at INTEGER")
         conn.commit()
+    # ... and before it carried a refresh token (2026-12).
+    if "refresh_hash" not in cols:
+        conn.execute("ALTER TABLE access_tokens ADD COLUMN refresh_hash TEXT")
+        conn.execute("ALTER TABLE access_tokens ADD COLUMN refresh_expires_at INTEGER")
+        conn.commit()
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS access_tokens_refresh "
+                 "ON access_tokens(refresh_hash)")
+    conn.commit()
     if db_path not in (":memory:", ""):
         for suffix in ("", "-wal", "-shm"):
             try:
@@ -411,17 +421,67 @@ def total_accounts_by_adapter(conn) -> dict:
 
 # --- access tokens --------------------------------------------------------
 
-# Access tokens have no TTL and are not auto-revoked. To revoke a device,
-# delete its row from the access_tokens table (admin is DB-level; UI deferred per design).
+# One row per grant (device): the access token plus, optionally, its refresh
+# token. Access tokens expire after `ttl`; the refresh token (rotated on every
+# use, `rotate_refresh_token`) lets the client get a new pair without a fresh
+# sign-in, so an active user is never logged out by the access-token TTL.
+# Revoking a device or an account deletes the row, refresh token included.
 def create_access_token(conn, token_hash: str, adapter: str, account_key: str,
-                        client_id: str, ttl: int = 0) -> None:
-    expires_at = int(time.time()) + ttl if ttl else None
+                        client_id: str, ttl: int = 0, refresh_hash: str | None = None,
+                        refresh_ttl: int = 0) -> None:
+    _insert_grant(conn, token_hash, adapter, account_key, client_id, ttl,
+                  refresh_hash, refresh_ttl)
+    conn.commit()
+
+
+def _insert_grant(conn, token_hash, adapter, account_key, client_id, ttl,
+                  refresh_hash, refresh_ttl) -> None:
+    now = int(time.time())
+    refresh_expires_at = now + refresh_ttl if refresh_hash and refresh_ttl else None
     conn.execute(
         "INSERT OR REPLACE INTO access_tokens "
-        "(token_hash, adapter, account_key, client_id, last_used, expires_at) "
-        "VALUES (?, ?, ?, ?, datetime('now'), ?)",
-        (token_hash, adapter, account_key, client_id, expires_at),
+        "(token_hash, adapter, account_key, client_id, last_used, expires_at, "
+        " refresh_hash, refresh_expires_at) "
+        "VALUES (?, ?, ?, ?, datetime('now'), ?, ?, ?)",
+        (token_hash, adapter, account_key, client_id, now + ttl if ttl else None,
+         refresh_hash if refresh_expires_at else None, refresh_expires_at),
     )
+
+
+def rotate_refresh_token(conn, refresh_hash: str, client_id: str, new_token_hash: str,
+                         new_refresh_hash: str, ttl: int,
+                         refresh_ttl: int) -> "tuple[str, str] | str":
+    """Exchange a refresh token for a new access + refresh token (rotation: the
+    old row — its access token and refresh token — is deleted). Returns
+    (adapter, account_key), or a failure reason: `refresh_not_found_or_expired`,
+    `client_mismatch`, or `account_gone` (the upstream credentials were deleted —
+    the user has to sign in again, so the grant is dropped too). Synchronous,
+    no await: atomic with respect to the event loop."""
+    row = conn.execute(
+        "SELECT token_hash, adapter, account_key, client_id, refresh_expires_at "
+        "FROM access_tokens WHERE refresh_hash=?", (refresh_hash,)).fetchone()
+    if row is None or row["refresh_expires_at"] is None \
+            or time.time() > row["refresh_expires_at"]:
+        return "refresh_not_found_or_expired"
+    if row["client_id"] != client_id:
+        return "client_mismatch"
+    conn.execute("DELETE FROM access_tokens WHERE token_hash=?", (row["token_hash"],))
+    if conn.execute("SELECT 1 FROM accounts WHERE adapter=? AND account_key=?",
+                    (row["adapter"], row["account_key"])).fetchone() is None:
+        conn.commit()
+        return "account_gone"
+    _insert_grant(conn, new_token_hash, row["adapter"], row["account_key"], client_id,
+                  ttl, new_refresh_hash, refresh_ttl)
+    conn.commit()
+    return (row["adapter"], row["account_key"])
+
+
+def drop_refresh_token(conn, token_hash: str) -> None:
+    """Make a grant non-refreshable (its access token keeps working until it
+    expires). Used when the stored upstream session is dead: the client must run
+    a full sign-in, not refresh its way back into the same dead session."""
+    conn.execute("UPDATE access_tokens SET refresh_hash=NULL, refresh_expires_at=NULL "
+                 "WHERE token_hash=? AND refresh_hash IS NOT NULL", (token_hash,))
     conn.commit()
 
 
@@ -468,9 +528,12 @@ def token_still_valid(conn, token_hash: str, adapter: str, account_key: str) -> 
 
 
 def cleanup_expired_tokens(conn) -> None:
+    """Delete grants whose access token expired and that can't be refreshed."""
+    now = int(time.time())
     conn.execute(
-        "DELETE FROM access_tokens WHERE expires_at IS NOT NULL AND expires_at < ?",
-        (int(time.time()),),
+        "DELETE FROM access_tokens WHERE expires_at IS NOT NULL AND expires_at < ? "
+        "AND (refresh_expires_at IS NULL OR refresh_expires_at < ?)",
+        (now, now),
     )
     conn.commit()
 

@@ -721,3 +721,106 @@ def test_upstream_callback_verify_failure_blocks_persistence(conn):
     assert r.status_code == 400
     assert "could not verify" in r.text
     assert store.get_account_tokens(conn, "acmeauth", "me@x.cz", CONFIG.gateway_secret) is None
+
+
+# --- refresh tokens ---------------------------------------------------------
+
+def _issue(conn, config=CONFIG, account="me@x.cz"):
+    """Run a full code exchange; returns (client_id, secret, token response)."""
+    cid, csecret = security.new_secret(8), "topsecret"
+    store.create_client(conn, cid, store.hash_token(csecret), ["https://claude.ai/cb"], "Claude", "garmin")
+    store.upsert_account(conn, "garmin", account, "{}", config.gateway_secret)
+    verifier, challenge = _pkce_pair()
+    store.create_code(conn, store.hash_token("c0"), cid, "https://claude.ai/cb", challenge, "S256",
+                      "garmin", account)
+
+    async def tok(request):
+        return await oauth.token_exchange(request, conn, config)
+    c = TestClient(Starlette(routes=[Route("/oauth/token", tok, methods=["POST"])]))
+    r = c.post("/oauth/token", data={
+        "grant_type": "authorization_code", "code": "c0", "redirect_uri": "https://claude.ai/cb",
+        "client_id": cid, "client_secret": csecret, "code_verifier": verifier})
+    assert r.status_code == 200
+    return cid, csecret, r.json(), c
+
+
+def _refresh(c, cid, csecret, refresh_token):
+    return c.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": cid,
+                                        "client_secret": csecret, "refresh_token": refresh_token})
+
+
+def _valid(conn, token):
+    return store.account_key_for_token_hash(conn, store.hash_token(token))
+
+
+def test_metadata_advertises_refresh_grant():
+    assert oauth.metadata(CONFIG, ADAPTER)["grant_types_supported"] == [
+        "authorization_code", "refresh_token"]
+
+
+def test_code_exchange_issues_refresh_token(conn):
+    _, _, body, _ = _issue(conn)
+    assert body["refresh_token"] and body["refresh_token"] != body["access_token"]
+    assert body["expires_in"] == CONFIG.access_token_ttl
+
+
+def test_refresh_rotates_the_grant(conn):
+    cid, csecret, first, c = _issue(conn)
+    r = _refresh(c, cid, csecret, first["refresh_token"])
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+    second = r.json()
+    assert _valid(conn, second["access_token"]) == ("garmin", "me@x.cz")
+    assert _valid(conn, first["access_token"]) is None          # old pair is dead
+    assert _refresh(c, cid, csecret, first["refresh_token"]).json() == {"error": "invalid_grant"}
+    third = _refresh(c, cid, csecret, second["refresh_token"])  # the new one works
+    assert third.status_code == 200
+    assert conn.execute("SELECT COUNT(*) FROM access_tokens").fetchone()[0] == 1
+
+
+def test_refresh_works_after_the_access_token_expired(conn):
+    cid, csecret, body, c = _issue(conn)
+    conn.execute("UPDATE access_tokens SET expires_at=1")
+    store.cleanup_expired_tokens(conn)                          # the reaper keeps a refreshable grant
+    assert _valid(conn, body["access_token"]) is None
+    r = _refresh(c, cid, csecret, body["refresh_token"])
+    assert r.status_code == 200 and _valid(conn, r.json()["access_token"])
+
+
+def test_refresh_rejects_expired_refresh_token(conn):
+    cid, csecret, body, c = _issue(conn)
+    conn.execute("UPDATE access_tokens SET expires_at=1, refresh_expires_at=1")
+    assert _refresh(c, cid, csecret, body["refresh_token"]).status_code == 400
+    store.cleanup_expired_tokens(conn)
+    assert conn.execute("SELECT COUNT(*) FROM access_tokens").fetchone()[0] == 0
+
+
+def test_refresh_is_bound_to_its_client(conn):
+    cid, csecret, body, c = _issue(conn)
+    other = security.new_secret(8)
+    store.create_client(conn, other, store.hash_token("s2"), ["https://claude.ai/cb"], "X", "garmin")
+    assert _refresh(c, other, "s2", body["refresh_token"]).json() == {"error": "invalid_grant"}
+    assert _refresh(c, cid, "wrong", body["refresh_token"]).status_code == 401
+    assert _refresh(c, cid, csecret, body["refresh_token"]).status_code == 200  # still intact
+
+
+def test_refresh_fails_once_the_account_is_gone(conn):
+    cid, csecret, body, c = _issue(conn)
+    store.delete_account(conn, "garmin", "me@x.cz")
+    assert _refresh(c, cid, csecret, body["refresh_token"]).json() == {"error": "invalid_grant"}
+    assert conn.execute("SELECT COUNT(*) FROM access_tokens").fetchone()[0] == 0
+
+
+def test_revoking_the_account_kills_its_refresh_tokens(conn):
+    cid, csecret, body, c = _issue(conn)
+    store.revoke_account(conn, "garmin", "me@x.cz")
+    assert _refresh(c, cid, csecret, body["refresh_token"]).status_code == 400
+
+
+def test_refresh_tokens_can_be_switched_off(conn):
+    cfg = load_config({"GATEWAY_SECRET": "z" * 40, "PUBLIC_URL": "https://gw.example.com",
+                       "REFRESH_TOKEN_TTL_DAYS": "0"})
+    assert oauth.metadata(cfg, ADAPTER)["grant_types_supported"] == ["authorization_code"]
+    cid, csecret, body, c = _issue(conn, cfg)
+    assert "refresh_token" not in body
+    assert _refresh(c, cid, csecret, "x").json() == {"error": "unsupported_grant_type"}
