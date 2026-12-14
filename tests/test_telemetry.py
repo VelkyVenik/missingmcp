@@ -120,6 +120,21 @@ def test_tee_skips_export_path_loggers():
         assert not telemetry._tee_wanted({"event": "stdlib-log", "logger": name})
 
 
+def test_log_tee_builds_against_installed_otel(monkeypatch):
+    """Actually wire the OTLP tee (the rest of the suite stubs it out), so an
+    OTel release that moves or drops an import fails here, not at startup.
+    OTel 1.46 removed sdk._logs.LoggingHandler. The exporter is never flushed:
+    the provider is shut down without a record."""
+    monkeypatch.setattr(telemetry, "_logger_provider", None)
+    try:
+        telemetry._attach_log_tee(PH_CONFIG)
+        assert telemetry._logger_provider is not None
+    finally:
+        mlog.set_sink(None)
+        if telemetry._logger_provider is not None:
+            telemetry._logger_provider.shutdown()
+
+
 def test_log_sink_sees_records_and_never_breaks_logging():
     got = []
     mlog.set_sink(got.append)
