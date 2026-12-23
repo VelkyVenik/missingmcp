@@ -118,9 +118,12 @@ def main():
             for r in rows:
                 print(f"  {r['token_hash'][:16]}…  {r['adapter']}:{r['account_key']}")
             sys.exit(f"Ambiguous prefix — {len(rows)} tokens match; give more characters.")
-        conn.execute("DELETE FROM access_tokens WHERE token_hash=?",
-                     (rows[0]["token_hash"],))
+        cur = conn.execute("DELETE FROM access_tokens WHERE token_hash=?",
+                           (rows[0]["token_hash"],))
         conn.commit()
+        if cur.rowcount == 0:   # the device refreshed its token since the lookup
+            sys.exit(f"Token {prefix}… was just replaced by a refresh — nothing revoked. "
+                     "Get the new prefix from status.py and try again.")
         print(f"Revoked device {prefix}… of "
               f"{rows[0]['adapter']}:{rows[0]['account_key']}.")
         return

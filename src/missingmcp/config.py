@@ -18,6 +18,7 @@ class Config:
     worker_startup_timeout: int   # seconds
     max_workers: int
     access_token_ttl: int         # seconds; 0 disables expiry
+    refresh_token_ttl: int        # seconds, renewed on every refresh; 0 = no refresh tokens
     orphan_client_ttl: int        # seconds; a 0-token OAuth client older than this is swept
     login_timeout: int            # seconds; wall-clock cap on a synchronous adapter sign-in
     sso_probe_interval: int       # seconds between Garmin SSO reachability probes; 0 = off
@@ -121,6 +122,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         worker_startup_timeout=int(env.get("WORKER_STARTUP_TIMEOUT", "20")),
         max_workers=int(env.get("MAX_WORKERS", "10")),
         access_token_ttl=int(env.get("ACCESS_TOKEN_TTL_DAYS", "90")) * 86400,
+        refresh_token_ttl=max(0, int(env.get("REFRESH_TOKEN_TTL_DAYS", "365"))) * 86400,
         # Deliberately a hardcoded constant, not env-configurable (docs/adr/0001).
         # 30 DAYS, not hours: Claude/ChatGPT cache their DCR client per org and
         # re-use it for later (re-)authorizations — sweeping a cached client

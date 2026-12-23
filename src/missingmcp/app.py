@@ -441,7 +441,7 @@ def build_app(config: Config) -> Starlette:
         async def register(request):
             if not rate.check(f"oauth:{request.client.host}", 20, 60):
                 return JSONResponse({"error": "rate_limited"}, status_code=429)
-            return await oauth.register_client(request, conn, adapter)
+            return await oauth.register_client(request, conn, config, adapter)
 
         async def authz_get(request):
             # Throttle per IP like register/token: authz_get mutates process-local

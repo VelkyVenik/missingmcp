@@ -546,3 +546,48 @@ def test_usage_buffer_drops_counts_of_purged_account(conn):
     buf.flush(conn)
     assert [r[0] for r in conn.execute("SELECT account_key FROM tool_usage")] == ["me@x.cz"]
     assert buf.pending() == 0
+
+
+def test_init_db_adds_refresh_columns_to_an_old_db(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "old.db")
+    old = sqlite3.connect(db)
+    old.execute("CREATE TABLE access_tokens (token_hash TEXT PRIMARY KEY, adapter TEXT NOT NULL, "
+                "account_key TEXT NOT NULL, client_id TEXT, created_at TEXT, last_used TEXT, "
+                "expires_at INTEGER)")
+    old.execute("INSERT INTO access_tokens (token_hash, adapter, account_key) VALUES ('h', 'garmin', 'a')")
+    old.commit(); old.close()
+    conn = store.init_db(db)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(access_tokens)")}
+    assert {"refresh_hash", "refresh_expires_at"} <= cols
+    assert store.account_key_for_token_hash(conn, "h") == ("garmin", "a")   # old grants keep working
+
+
+def test_init_db_finishes_an_interrupted_refresh_migration(tmp_path):
+    db = str(tmp_path / "half.db")
+    conn = store.init_db(db)
+    conn.execute("ALTER TABLE access_tokens DROP COLUMN refresh_expires_at")
+    conn.commit(); conn.close()
+    conn = store.init_db(db)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(access_tokens)")}
+    assert {"refresh_hash", "refresh_expires_at"} <= cols
+
+
+def test_refresh_never_resurrects_a_grant_revoked_mid_rotation(tmp_path):
+    # revoke.py is a separate process: its delete can land between rotation's
+    # lookup and its own delete (= when the write transaction begins).
+    db = str(tmp_path / "gw.db")
+    conn, revoker = store.init_db(db), store.init_db(db)
+    store.upsert_account(conn, "garmin", "me@x.cz", "{}", SECRET)
+    store.create_access_token(conn, "old", "garmin", "me@x.cz", "c1",
+                              ttl=60, refresh_hash="rt", refresh_ttl=60)
+
+    def revoke_on_begin(sql):
+        if sql.startswith("BEGIN"):
+            conn.set_trace_callback(None)
+            revoker.execute("DELETE FROM access_tokens")
+            revoker.commit()
+    conn.set_trace_callback(revoke_on_begin)
+    assert store.rotate_refresh_token(conn, "rt", "c1", "new", "rt2", 60, 60) \
+        == "refresh_not_found_or_expired"
+    assert conn.execute("SELECT COUNT(*) FROM access_tokens").fetchone()[0] == 0
