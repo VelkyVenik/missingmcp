@@ -240,10 +240,12 @@ def init_db(db_path: str) -> sqlite3.Connection:
         conn.execute("ALTER TABLE access_tokens ADD COLUMN expires_at INTEGER")
         conn.commit()
     # ... and before it carried a refresh token (2026-12).
-    if "refresh_hash" not in cols:
-        conn.execute("ALTER TABLE access_tokens ADD COLUMN refresh_hash TEXT")
-        conn.execute("ALTER TABLE access_tokens ADD COLUMN refresh_expires_at INTEGER")
-        conn.commit()
+    # Checked one by one: each ALTER commits on its own, so an interrupted start
+    # can leave only the first column behind.
+    for name, sql_type in (("refresh_hash", "TEXT"), ("refresh_expires_at", "INTEGER")):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE access_tokens ADD COLUMN {name} {sql_type}")
+            conn.commit()
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS access_tokens_refresh "
                  "ON access_tokens(refresh_hash)")
     conn.commit()
@@ -465,7 +467,13 @@ def rotate_refresh_token(conn, refresh_hash: str, client_id: str, new_token_hash
         return "refresh_not_found_or_expired"
     if row["client_id"] != client_id:
         return "client_mismatch"
-    conn.execute("DELETE FROM access_tokens WHERE token_hash=?", (row["token_hash"],))
+    # revoke.py runs in its own process and may delete the grant right after the
+    # lookup: only a delete that really consumed it may mint a replacement.
+    cur = conn.execute("DELETE FROM access_tokens WHERE token_hash=? AND refresh_hash=?",
+                       (row["token_hash"], refresh_hash))
+    if cur.rowcount == 0:
+        conn.commit()
+        return "refresh_not_found_or_expired"
     if conn.execute("SELECT 1 FROM accounts WHERE adapter=? AND account_key=?",
                     (row["adapter"], row["account_key"])).fetchone() is None:
         conn.commit()

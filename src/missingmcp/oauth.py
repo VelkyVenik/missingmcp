@@ -49,7 +49,7 @@ def protected_resource_metadata(config, adapter) -> dict:
     }
 
 
-async def register_client(request, conn, adapter) -> JSONResponse:
+async def register_client(request, conn, config, adapter) -> JSONResponse:
     body = await security.read_body_limited(request)
     if body is None:
         return JSONResponse({"error": "request too large"}, status_code=413)
@@ -74,6 +74,9 @@ async def register_client(request, conn, adapter) -> JSONResponse:
             # the registration response without it.
             "client_secret_expires_at": 0,
             "redirect_uris": uris,
+            # RFC 7591: omitted means authorization_code only — a strict client
+            # would then never use its refresh token.
+            "grant_types": _grant_types(config),
             "token_endpoint_auth_method": "client_secret_post",
         },
         status_code=201,

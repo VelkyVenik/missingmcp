@@ -378,3 +378,22 @@ def test_reauth_makes_the_grant_non_refreshable(tmp_path, fake_worker):
     assert r.status_code == 401 and "resource_metadata" in r.headers["www-authenticate"]
     assert store.rotate_refresh_token(conn, store.hash_token("rt"), "c1", "a", "b", 60, 60) \
         == "refresh_not_found_or_expired"
+
+
+def test_worker_start_failure_keeps_the_grant_refreshable(tmp_path, fake_worker):
+    # A worker that didn't start proves nothing about the upstream session —
+    # the client may refresh and retry instead of signing in again.
+    conn = store.init_db(":memory:")
+    cfg = _cfg(tmp_path, fake_worker)
+    store.upsert_account(conn, "garmin", "me@x.cz", '{"t":1}', cfg.gateway_secret)
+    store.create_access_token(conn, store.hash_token("tok-r"), "garmin", "me@x.cz", "c1",
+                              ttl=3600, refresh_hash=store.hash_token("rt"), refresh_ttl=3600)
+
+    def boom(*a):
+        raise OSError("no memory")
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=boom)
+    r = _app(conn, mgr, cfg).post("/mcp", json={"jsonrpc": "2.0", "method": "initialize"},
+                                  headers={"Authorization": "Bearer tok-r"})
+    assert r.status_code == 401
+    assert store.rotate_refresh_token(conn, store.hash_token("rt"), "c1", "a", "b", 60, 60) \
+        == ("garmin", "me@x.cz")

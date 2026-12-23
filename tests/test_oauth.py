@@ -51,7 +51,7 @@ def test_protected_resource_metadata_shape():
 
 def _client_app(conn):
     async def reg(request):
-        return await oauth.register_client(request, conn, ADAPTER)
+        return await oauth.register_client(request, conn, CONFIG, ADAPTER)
     return TestClient(Starlette(routes=[Route("/oauth/register", reg, methods=["POST"])]))
 
 
@@ -576,7 +576,7 @@ def _upstream_app(conn, adapter, cfg=CONFIG):
         return await oauth.authorize_callback(request, adapter, state, conn, cfg)
 
     async def reg(request):
-        return await oauth.register_client(request, conn, adapter)
+        return await oauth.register_client(request, conn, cfg, adapter)
 
     return TestClient(Starlette(routes=[
         Route("/oauth/register", reg, methods=["POST"]),
@@ -756,6 +756,12 @@ def _valid(conn, token):
 def test_metadata_advertises_refresh_grant():
     assert oauth.metadata(CONFIG, ADAPTER)["grant_types_supported"] == [
         "authorization_code", "refresh_token"]
+
+
+def test_registration_response_lists_the_refresh_grant(conn):
+    # RFC 7591: an omitted grant_types means authorization_code only.
+    r = _client_app(conn).post("/oauth/register", json={"redirect_uris": ["https://claude.ai/cb"]})
+    assert r.json()["grant_types"] == ["authorization_code", "refresh_token"]
 
 
 def test_code_exchange_issues_refresh_token(conn):

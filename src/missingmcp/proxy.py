@@ -156,7 +156,8 @@ async def authenticate(request, adapter_name, conn, rate) -> "str | Response":
     return found[1]
 
 
-def _reauth_required(config, adapter, conn, token_hash) -> JSONResponse:
+def _reauth_required(config, adapter, conn, token_hash,
+                     keep_refresh: bool = False) -> JSONResponse:
     """Stored upstream credentials are stale or gone — worker start failed (worker
     strategy), the local server raised SessionExpired, the remote upstream rejected
     the injected credentials, or the account blob is missing. Answer 401 with the
@@ -166,7 +167,10 @@ def _reauth_required(config, adapter, conn, token_hash) -> JSONResponse:
     # A refresh would only hand the client a new token for the same dead
     # upstream session (and some clients retry refresh → 401 in a loop): make
     # this grant non-refreshable so the client falls through to a full sign-in.
-    store.drop_refresh_token(conn, token_hash)
+    # `keep_refresh`: the failure doesn't prove the session dead (a worker that
+    # didn't start in time) — a refresh and retry may well succeed.
+    if not keep_refresh:
+        store.drop_refresh_token(conn, token_hash)
     resource_meta = (f"{config.public_url}/.well-known/"
                      f"oauth-protected-resource/{adapter.name}/mcp")
     challenge = (f'Bearer error="invalid_token", '
@@ -281,7 +285,7 @@ async def handle_mcp(request, method, adapter, conn, manager, config, secret, ra
             return _reauth_required(config, adapter, conn, token_hash)
         except WorkerStartError as e:
             log_exc("worker-start-failed", e, error=str(e), account=key)
-            return _reauth_required(config, adapter, conn, token_hash)
+            return _reauth_required(config, adapter, conn, token_hash, keep_refresh=True)
         url = f"http://127.0.0.1:{port}/mcp"
         extra_headers = {}
 
@@ -337,7 +341,7 @@ async def handle_mcp(request, method, adapter, conn, manager, config, secret, ra
             except WorkerStartError as e2:
                 await client.aclose()
                 log_exc("worker-start-failed", e2, error=str(e2), account=key)
-                return _reauth_required(config, adapter, conn, token_hash)
+                return _reauth_required(config, adapter, conn, token_hash, keep_refresh=True)
             url = f"http://127.0.0.1:{port}/mcp"
         except httpx.TimeoutException:
             await client.aclose()
