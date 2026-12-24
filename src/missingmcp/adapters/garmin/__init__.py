@@ -34,6 +34,10 @@ class GarminWorkerForward:
 
     # Optional WorkerForward hook — probed with getattr like read_back.
     readiness_path = "/readyz"
+    # Optional WorkerForward hook — probed with getattr by the proxy. Tools that
+    # parse FIT files in pure Python: seconds of a full core per call.
+    heavy_tools = frozenset({"get_activity_fit_data", "get_activity_fit_messages",
+                             "get_power_duration_curve"})
 
     def __init__(self, config):
         self._cfg = config

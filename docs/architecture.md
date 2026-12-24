@@ -171,6 +171,12 @@ on the gateway's OAuth path, not worker readiness. Worker stderr is still
 pumped into the structured log for diagnostics but is no longer parsed for
 sign-in outcome. Injected test spawns omit `readiness_path` and skip the wait.
 
+**Boot slots:** at most `worker_spawn_concurrency` workers boot at once; the
+rest queue before their startup deadline starts. No slot within
+`worker_startup_timeout` → `WorkerSpawnBusy` (event `worker-spawn-busy`), which
+the proxy answers with 503 + `Retry-After` — the account's sign-in is fine, so
+it must not become a re-auth 401.
+
 **Port hygiene** (reliability ticket 12): `_alloc_port` round-robins through
 the range (never lowest-free-first — that hands the next spawn exactly the
 port its own `_enforce_cap` eviction just freed), and a terminated worker's
@@ -197,6 +203,18 @@ predate a re-login, so pre-fix drift is repaired only by an explicit backfill.
 Events: `worker-tokens-persisted` / `worker-tokens-persist-failed` (with
 `trigger`).
 
+### `gate.py`
+
+`HeavyCallGate(per_key, total, wait_s)`: queue for tool calls that burn CPU for
+seconds. The adapter names them in the optional `forward.heavy_tools` (garmin:
+the FIT-parsing tools); `handle_mcp` takes a slot before the Bearer re-check and
+the credential load, so both are fresh when the call runs. An account queues for
+its own slot first and only then for a shared one, so a burst from one account
+can't crowd out the others. A call that finds no slot in 45 s gets a tool error
+(HTTP 200, `isError`) telling the model to go one at a time. `ReleasingResponse`
+returns the slot when the response ends, including when it never started.
+Events: `heavy-call-queued` (waited ≥ 1 s), `heavy-call-rejected`.
+
 ### `proxy.py`
 
 `authenticate` (Bearer + rate limits) and `handle_mcp`: a shared core (body
@@ -206,7 +224,8 @@ strategy dispatch via `is_remote` / `is_local`:
 - **local** — 405s on GET/DELETE (stateless, no sessions) and calls
   `forward.handle(conn, account_key, blob, body)` in-process, mapping
   `SessionExpired` to a re-auth 401 (event `local-forward-auth-stale`)
-- **worker** — calls `ensure_worker`; every failure becomes a re-auth 401, but
+- **worker** — calls `ensure_worker`; every failure except `WorkerSpawnBusy`
+  (503, see `workers.py`) becomes a re-auth 401, but
   they are logged apart, because only some of them are routine. Stale stored
   credentials (`WorkerCredentialsRejected` → `worker-forward-auth-stale`, info;
   the user re-signs-in and no operator is needed) arrive on two signals matching

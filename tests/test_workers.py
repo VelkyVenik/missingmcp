@@ -997,3 +997,51 @@ def test_pump_keeps_only_the_summary_of_a_pydantic_validation_dump(capsys):
     ])
     assert kept == ["Failed to validate request: 31 validation errors for ClientRequest",
                     "Traceback (most recent call last):", "PingRequest.method"]
+
+
+class _AliveProc:
+    def poll(self): return None
+    def terminate(self): pass
+
+
+def _boot_limited(tmp_path, limit, timeout=5):
+    cfg = _config(tmp_path, worker_spawn_concurrency=limit, worker_startup_timeout=timeout)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=lambda *a: _AliveProc())
+    state = {"now": 0, "peak": 0, "gate": asyncio.Event()}
+
+    async def wait_healthy(port, proc, deadline):
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await state["gate"].wait()
+        state["now"] -= 1
+        return "healthy"
+
+    mgr._wait_healthy = wait_healthy
+    return mgr, state
+
+
+async def test_worker_boots_are_limited_and_queued(tmp_path):
+    # Outage 2026-12-24: unlimited boots on a slow node starved each other until
+    # none came up within the startup budget.
+    mgr, state = _boot_limited(tmp_path, 2)
+    boots = [asyncio.create_task(mgr.ensure_worker(f"u{i}@x.cz", "{}")) for i in range(6)]
+    await asyncio.sleep(0.05)
+    assert state["now"] == 2
+    state["gate"].set()
+    assert len(set(await asyncio.gather(*boots))) == 6
+    assert state["peak"] == 2
+
+
+async def test_no_boot_slot_in_time_is_busy_not_a_start_failure(tmp_path):
+    mgr, state = _boot_limited(tmp_path, 1, timeout=1)
+    first = asyncio.create_task(mgr.ensure_worker("a@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    with pytest.raises(workers.WorkerSpawnBusy):
+        await mgr.ensure_worker("b@x.cz", "{}")
+    cancelled = asyncio.create_task(mgr.ensure_worker("c@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    cancelled.cancel()
+    await asyncio.gather(cancelled, return_exceptions=True)
+    state["gate"].set()
+    await first
+    assert await mgr.ensure_worker("b@x.cz", "{}")   # the slot came back
