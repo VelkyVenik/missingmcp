@@ -137,7 +137,7 @@ class StubManager:
     def __init__(self, port, error=None):
         self.port, self.error = port, error
 
-    async def ensure_worker(self, key, blob):
+    async def ensure_worker(self, key, blob, admit=None):
         if self.error:
             raise self.error
         return self.port
@@ -265,6 +265,45 @@ async def test_queued_call_is_skipped_when_the_client_hung_up(tmp_path, slow_wor
     finally:
         server.should_exit = True
         await task
+
+
+class QueueingManager(StubManager):
+    """Runs `during_wait` where the real manager queues for a boot slot."""
+
+    def __init__(self, port, during_wait):
+        super().__init__(port)
+        self.during_wait, self.booted_with = during_wait, []
+
+    async def ensure_worker(self, key, blob, admit=None):
+        await self.during_wait()
+        self.booted_with.append(await admit())
+        return self.port
+
+
+@pytest.mark.parametrize("change, status, booted", [
+    ("reconnect", 200, ['{"t":"new"}']),          # boots with the NEW credentials
+    ("revoke", 401, []),
+    ("hang-up", 499, []),
+])
+async def test_state_is_rechecked_after_waiting_for_a_boot_slot(
+        tmp_path, slow_worker, monkeypatch, change, status, booted):
+    db, real_init = {}, store.init_db
+    monkeypatch.setattr(store, "init_db", lambda p: db.setdefault("conn", real_init(p)))
+
+    async def during_wait():
+        if change == "reconnect":
+            store.upsert_account(db["conn"], "garmin", "a", '{"t":"new"}', "s" * 40)
+        elif change == "revoke":
+            db["conn"].execute("DELETE FROM access_tokens")
+        else:
+            async def gone(_): return True
+            monkeypatch.setattr(proxy, "_client_gone", gone)
+            await asyncio.sleep(1.05)
+
+    mgr = QueueingManager(slow_worker.port, during_wait)
+    async with _client(tmp_path, mgr, None) as c:
+        r = await _call(c, "a", "get_activities")
+    assert (r.status_code, mgr.booted_with) == (status, booted)
 
 
 def test_limits_defaults_and_overrides():

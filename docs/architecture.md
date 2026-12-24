@@ -172,7 +172,9 @@ pumped into the structured log for diagnostics but is no longer parsed for
 sign-in outcome. Injected test spawns omit `readiness_path` and skip the wait.
 
 **Boot slots:** at most `worker_spawn_concurrency` workers boot at once; the
-rest queue before their startup deadline starts. No slot within
+rest queue before their startup deadline starts. Once a slot is held, the
+proxy's `admit` callback drops callers that hung up and re-reads the Bearer and
+the blob, which a reconnect may have replaced meanwhile. No slot within
 `worker_startup_timeout` → `WorkerSpawnBusy` (event `worker-spawn-busy`), which
 the proxy answers with 503 + `Retry-After` — the account's sign-in is fine, so
 it must not become a re-auth 401.

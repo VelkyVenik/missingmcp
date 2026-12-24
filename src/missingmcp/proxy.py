@@ -217,6 +217,14 @@ def _heavy_call_rejected(body) -> JSONResponse:
                      "for each result, and try this one again in a minute."}]}})
 
 
+class _BootCalledOff(Exception):
+    """The request must not go on after its wait for a boot slot; carries the answer."""
+
+    def __init__(self, response):
+        super().__init__("boot called off")
+        self.response = response
+
+
 async def _client_gone(request) -> bool:
     """Whether the client hung up. Only valid once the body has been read: the
     next ASGI message can then only be the disconnect. Not
@@ -337,8 +345,23 @@ async def _dispatch(request, method, adapter, conn, manager, config, secret, usa
         url = adapter.forward.upstream_url
         extra_headers = adapter.forward.headers(tokens)
     else:
+        ensure_t0 = time.monotonic()
+
+        async def admit() -> str:
+            # Runs after the wait for a boot slot. Same rule as above: no await
+            # between the Bearer re-check and the credential load.
+            if time.monotonic() - ensure_t0 >= 1 and await _client_gone(request):
+                raise _BootCalledOff(Response(status_code=499))
+            if not store.token_still_valid(conn, token_hash, adapter.name, key):
+                log("mcp-auth-rejected", method=method, status=401)
+                raise _BootCalledOff(JSONResponse({"error": "invalid_token"}, status_code=401))
+            fresh = store.get_account_tokens(conn, adapter.name, key, secret)
+            if fresh is None:
+                raise _BootCalledOff(_reauth_required(config, adapter, conn, token_hash))
+            return fresh
+
         try:
-            port = await manager.ensure_worker(key, tokens)
+            port = await manager.ensure_worker(key, tokens, admit=admit)
             # Only a slow ensure is news (a spawn + sign-in); the fast reuse
             # path was two lines per request (2026-10-19 log-noise cut).
             ensure_ms = int((time.monotonic() - t0) * 1000)
@@ -351,6 +374,8 @@ async def _dispatch(request, method, adapter, conn, manager, config, secret, usa
             log("worker-forward-auth-stale", adapter=adapter.name, account=key,
                 error=str(e))
             return _reauth_required(config, adapter, conn, token_hash)
+        except _BootCalledOff as e:
+            return e.response
         except WorkerSpawnBusy:
             return _busy()
         except WorkerStartError as e:
@@ -402,12 +427,15 @@ async def _dispatch(request, method, adapter, conn, manager, config, secret, usa
             log_warn("mcp-forward-retry", adapter=adapter.name, account=key,
                      tool=tool, error=type(e).__name__)
             try:
-                port = await manager.ensure_worker(key, tokens)
+                port = await manager.ensure_worker(key, tokens, admit=admit)
             except WorkerCredentialsRejected as e2:
                 await client.aclose()
                 log("worker-forward-auth-stale", adapter=adapter.name,
                     account=key, error=str(e2))
                 return _reauth_required(config, adapter, conn, token_hash)
+            except _BootCalledOff as e2:
+                await client.aclose()
+                return e2.response
             except WorkerSpawnBusy:
                 await client.aclose()
                 return _busy()

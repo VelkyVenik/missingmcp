@@ -135,7 +135,15 @@ class WorkerManager:
 
     # --- public ---------------------------------------------------------
 
-    async def ensure_worker(self, key: str, blob: str) -> int:
+    async def ensure_worker(self, key: str, blob: str, admit=None) -> int:
+        """Port of the account's healthy worker, booting one if needed.
+
+        `admit`: async callback run once a boot slot is held, right before the
+        boot. It returns the blob to boot with (the caller's may have been
+        replaced while it queued) or raises to call the boot off."""
+        # Before the account lock: requests queued behind it share one wait
+        # instead of each starting its own when the previous one gives up.
+        slot_deadline = self._clock() + self._cfg.worker_startup_timeout
         async with self._locks[key]:
             h = self._workers.get(key)
             if h is not None and h.process.poll() is None:
@@ -158,21 +166,27 @@ class WorkerManager:
             if h is not None:
                 self._terminate(h)
                 self._workers.pop(key, None)
-            await self._acquire_spawn_slot(key)
+            await self._acquire_spawn_slot(key, slot_deadline)
             try:
+                if admit is not None:
+                    blob = await admit()
                 return await self._spawn_worker(key, blob)
             finally:
                 if self._spawn_slots is not None:
                     self._spawn_slots.release()
 
-    async def _acquire_spawn_slot(self, key: str) -> None:
-        """Queue for a boot slot. The wait comes before the startup deadline
-        starts, so a queued worker still gets its full boot budget."""
-        if self._spawn_slots is None:
+    async def _acquire_spawn_slot(self, key: str, deadline: float) -> None:
+        """Queue for a boot slot until `deadline`. The boot's own budget
+        (`worker_startup_timeout`) starts only once the slot is held."""
+        slots = self._spawn_slots
+        if slots is None:
             return
         try:
-            async with asyncio.timeout(self._cfg.worker_startup_timeout):
-                await self._spawn_slots.acquire()
+            if slots.locked():   # a free slot is taken even past the deadline
+                async with asyncio.timeout(max(0.0, deadline - self._clock())):
+                    await slots.acquire()
+            else:
+                await slots.acquire()
         except TimeoutError:
             log_warn("worker-spawn-busy", account=key,
                      limit=self._cfg.worker_spawn_concurrency)

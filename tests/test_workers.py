@@ -1045,3 +1045,31 @@ async def test_no_boot_slot_in_time_is_busy_not_a_start_failure(tmp_path):
     state["gate"].set()
     await first
     assert await mgr.ensure_worker("b@x.cz", "{}")   # the slot came back
+
+
+async def test_same_account_requests_share_one_wait_for_a_boot_slot(tmp_path):
+    # Each request used to start its own full wait when the one before it on
+    # the account lock gave up: five of them meant 5x the timeout.
+    mgr, state = _boot_limited(tmp_path, 1, timeout=1)
+    first = asyncio.create_task(mgr.ensure_worker("a@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    t0 = time.monotonic()
+    rs = await asyncio.gather(*[mgr.ensure_worker("b@x.cz", "{}") for _ in range(5)],
+                              return_exceptions=True)
+    assert all(isinstance(r, workers.WorkerSpawnBusy) for r in rs)
+    assert time.monotonic() - t0 < 2
+    state["gate"].set()
+    await first
+
+
+async def test_called_off_boot_spawns_nothing_and_frees_the_slot(tmp_path):
+    mgr, state = _boot_limited(tmp_path, 1)
+    state["gate"].set()
+
+    async def off():
+        raise RuntimeError("off")
+
+    with pytest.raises(RuntimeError):
+        await mgr.ensure_worker("a@x.cz", "{}", admit=off)
+    assert mgr.active_count() == 0
+    assert await mgr.ensure_worker("a@x.cz", "{}")
