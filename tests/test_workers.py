@@ -997,3 +997,79 @@ def test_pump_keeps_only_the_summary_of_a_pydantic_validation_dump(capsys):
     ])
     assert kept == ["Failed to validate request: 31 validation errors for ClientRequest",
                     "Traceback (most recent call last):", "PingRequest.method"]
+
+
+class _AliveProc:
+    def poll(self): return None
+    def terminate(self): pass
+
+
+def _boot_limited(tmp_path, limit, timeout=5):
+    cfg = _config(tmp_path, worker_spawn_concurrency=limit, worker_startup_timeout=timeout)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=lambda *a: _AliveProc())
+    state = {"now": 0, "peak": 0, "gate": asyncio.Event()}
+
+    async def wait_healthy(port, proc, deadline):
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await state["gate"].wait()
+        state["now"] -= 1
+        return "healthy"
+
+    mgr._wait_healthy = wait_healthy
+    return mgr, state
+
+
+async def test_worker_boots_are_limited_and_queued(tmp_path):
+    # Outage 2026-12-24: unlimited boots on a slow node starved each other until
+    # none came up within the startup budget.
+    mgr, state = _boot_limited(tmp_path, 2)
+    boots = [asyncio.create_task(mgr.ensure_worker(f"u{i}@x.cz", "{}")) for i in range(6)]
+    await asyncio.sleep(0.05)
+    assert state["now"] == 2
+    state["gate"].set()
+    assert len(set(await asyncio.gather(*boots))) == 6
+    assert state["peak"] == 2
+
+
+async def test_no_boot_slot_in_time_is_busy_not_a_start_failure(tmp_path):
+    mgr, state = _boot_limited(tmp_path, 1, timeout=1)
+    first = asyncio.create_task(mgr.ensure_worker("a@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    with pytest.raises(workers.WorkerSpawnBusy):
+        await mgr.ensure_worker("b@x.cz", "{}")
+    cancelled = asyncio.create_task(mgr.ensure_worker("c@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    cancelled.cancel()
+    await asyncio.gather(cancelled, return_exceptions=True)
+    state["gate"].set()
+    await first
+    assert await mgr.ensure_worker("b@x.cz", "{}")   # the slot came back
+
+
+async def test_same_account_requests_share_one_wait_for_a_boot_slot(tmp_path):
+    # Each request used to start its own full wait when the one before it on
+    # the account lock gave up: five of them meant 5x the timeout.
+    mgr, state = _boot_limited(tmp_path, 1, timeout=1)
+    first = asyncio.create_task(mgr.ensure_worker("a@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    t0 = time.monotonic()
+    rs = await asyncio.gather(*[mgr.ensure_worker("b@x.cz", "{}") for _ in range(5)],
+                              return_exceptions=True)
+    assert all(isinstance(r, workers.WorkerSpawnBusy) for r in rs)
+    assert time.monotonic() - t0 < 2
+    state["gate"].set()
+    await first
+
+
+async def test_called_off_boot_spawns_nothing_and_frees_the_slot(tmp_path):
+    mgr, state = _boot_limited(tmp_path, 1)
+    state["gate"].set()
+
+    async def off():
+        raise RuntimeError("off")
+
+    with pytest.raises(RuntimeError):
+        await mgr.ensure_worker("a@x.cz", "{}", admit=off)
+    assert mgr.active_count() == 0
+    assert await mgr.ensure_worker("a@x.cz", "{}")

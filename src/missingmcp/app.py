@@ -13,6 +13,7 @@ from starlette.routing import Route
 from starlette.middleware.base import BaseHTTPMiddleware
 from . import backup, mailer, store, oauth, pages, proxy, security, telemetry, usage
 from .config import load_config, Config
+from .gate import HeavyCallGate
 from .workers import WorkerManager
 from .adapters import build_adapters, RETIRED_ADAPTERS
 from .adapters.garmin.probe import SsoProbe
@@ -76,6 +77,8 @@ def build_app(config: Config) -> Starlette:
     # 10 min; tokens are one-time-consume, so the longer life costs nothing.
     auth_state = oauth.AuthState(security.CsrfStore(ttl=1800))
     rate = security.RateLimiter()
+    heavy_gate = HeavyCallGate(config.heavy_calls_per_account, config.heavy_calls_total,
+                               proxy.HEAVY_CALL_WAIT_S)
     usage_buf = store.UsageBuffer()   # tool_usage counts, flushed by the lifespan loop
     bk = backup.Backup(config)
     ml = mailer.Mailer(config)
@@ -469,7 +472,7 @@ def build_app(config: Config) -> Starlette:
             async def handler(request):
                 return await proxy.handle_mcp(request, method, adapter, conn, manager,
                                               config, config.gateway_secret, rate,
-                                              usage=usage_buf)
+                                              usage=usage_buf, gate=heavy_gate)
             return handler
 
         routes = [

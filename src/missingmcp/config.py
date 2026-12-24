@@ -17,6 +17,9 @@ class Config:
     worker_idle_ttl: int          # seconds
     worker_startup_timeout: int   # seconds
     max_workers: int
+    worker_spawn_concurrency: int # workers booting at once; 0 = no limit
+    heavy_calls_per_account: int  # concurrent CPU-heavy tool calls (forward.heavy_tools); 0 = no limit
+    heavy_calls_total: int        # the same across all accounts; 0 = no limit
     access_token_ttl: int         # seconds; 0 disables expiry
     refresh_token_ttl: int        # seconds, renewed on every refresh; 0 = no refresh tokens
     orphan_client_ttl: int        # seconds; a 0-token OAuth client older than this is swept
@@ -121,6 +124,12 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         worker_idle_ttl=int(env.get("WORKER_IDLE_TTL", "900")),
         worker_startup_timeout=int(env.get("WORKER_STARTUP_TIMEOUT", "20")),
         max_workers=int(env.get("MAX_WORKERS", "10")),
+        # A boot costs ~1.5 CPU-seconds. Unlimited, a slow node boots ever more
+        # workers at once until none makes worker_startup_timeout (outage
+        # 2026-12-24). Normal production traffic runs 1-4 at a time.
+        worker_spawn_concurrency=max(0, int(env.get("WORKER_SPAWN_CONCURRENCY", "8"))),
+        heavy_calls_per_account=max(0, int(env.get("HEAVY_CALLS_PER_ACCOUNT", "1"))),
+        heavy_calls_total=max(0, int(env.get("HEAVY_CALLS_TOTAL", "2"))),
         access_token_ttl=int(env.get("ACCESS_TOKEN_TTL_DAYS", "90")) * 86400,
         refresh_token_ttl=max(0, int(env.get("REFRESH_TOKEN_TTL_DAYS", "365"))) * 86400,
         # Deliberately a hardcoded constant, not env-configurable (docs/adr/0001).

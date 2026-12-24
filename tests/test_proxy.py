@@ -287,7 +287,7 @@ def test_connect_error_is_retried_once_against_a_fresh_worker(tmp_path, fake_wor
     ports = iter([dead_port, fake_worker.port])
     ensured = []
 
-    async def fake_ensure(key, blob):
+    async def fake_ensure(key, blob, admit=None):
         p = next(ports)
         ensured.append(p)
         return p
@@ -317,7 +317,7 @@ def test_connect_error_retry_gives_up_after_one_attempt(tmp_path, fake_worker, c
     ports = iter([dead1, dead2])
     ensured = []
 
-    async def fake_ensure(key, blob):
+    async def fake_ensure(key, blob, admit=None):
         p = next(ports)
         ensured.append(p)
         return p
