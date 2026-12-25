@@ -6,6 +6,7 @@ Usage:
   python scripts/revoke.py --account me@x.cz           # ALL garmin tokens for an account
   python scripts/revoke.py --account rohlik:me@x.cz    # adapter-scoped
   python scripts/revoke.py --account me@x.cz --purge   # + delete everything stored for it
+  python scripts/revoke.py --account whoop:me@x.cz --purge   # + revoke the grant AT WHOOP first
   python scripts/revoke.py --device ab12cd34           # one device, by token-hash prefix
                                                        #   (prefixes shown by status.py)
 
@@ -17,6 +18,15 @@ to the email alone (newsletter signup, suggestions, mail campaign rows, donor
 email) goes too, unless the email still has an account on another connector.
 Backups and logs keep their copies until they expire. The running
 gateway re-checks the DB on every request, so revocation takes effect immediately.
+
+WHOOP: a --purge first revokes the member's grant at WHOOP (DELETE
+/v2/user/access), which frees their slot under the app tier's member cap
+(WHOOP_MEMBER_CAP). Deleting only our row would leave the slot occupied while the
+gate and `mmcp report` stop counting it. If WHOOP doesn't confirm, nothing is
+purged (the tokens are still revoked) — rerun, or pass --keep-whoop-grant to
+purge locally anyway. This path imports the gateway package and reads the
+gateway's env (GATEWAY_SECRET, WHOOP_CLIENT_ID/SECRET), so run it inside the
+gateway container.
 
 DB path resolves like status.py: $DB_PATH, $DATA_DIR/gateway.db, /data, ./.localdata.
 In Docker:  docker compose exec gateway python /app/scripts/revoke.py --account <email>
@@ -120,11 +130,42 @@ def purge_email(conn, email: str) -> int:
     return n
 
 
+def revoke_whoop_grant(db_path: str, key: str) -> tuple[bool, str]:
+    """Revoke the member's grant at WHOOP through the gateway's own client
+    (refresh + persist the rotated token first — WHOOP rotates on every use).
+    Returns (confirmed, note): confirmed when WHOOP revoked it or there is no
+    stored grant; otherwise the note says why not. Imports the gateway lazily so
+    the rest of this script stays stdlib-only."""
+    import asyncio
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+    from missingmcp import store
+    from missingmcp.config import load_config
+    from missingmcp.adapters.whoop.api import WhoopApi, WhoopAuthError, WhoopRevokeFailed
+    cfg = load_config(os.environ)
+    if not (cfg.whoop_client_id and cfg.whoop_client_secret):
+        return False, "WHOOP_CLIENT_ID/WHOOP_CLIENT_SECRET not set (run inside the gateway container)"
+    conn = store.init_db(db_path)
+    try:
+        raw = store.get_account_tokens(conn, "whoop", key, cfg.gateway_secret)
+        if raw is None:
+            return True, "No stored WHOOP grant."
+        try:
+            asyncio.run(WhoopApi(cfg).revoke_access(conn, key, json.loads(raw)))
+        except (WhoopAuthError, WhoopRevokeFailed) as e:
+            return False, str(e)
+        return True, "Revoked the grant at WHOOP."
+    finally:
+        conn.close()
+
+
 def main():
     p = argparse.ArgumentParser(description="Revoke gateway access tokens.")
     p.add_argument("--db", default=None, help="SQLite DB path (default: auto-resolve)")
     p.add_argument("--purge", action="store_true",
                    help="with --account: also delete everything stored for the account")
+    p.add_argument("--keep-whoop-grant", action="store_true",
+                   help="with a whoop --purge: purge locally even if the grant can't be "
+                        "revoked at WHOOP (the member keeps a WHOOP slot)")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--list", action="store_true", help="list accounts and token counts")
     g.add_argument("--account", metavar="[ADAPTER:]KEY",
@@ -135,6 +176,8 @@ def main():
     args = p.parse_args()
     if args.purge and not args.account:
         p.error("--purge only makes sense with --account")
+    if args.keep_whoop_grant and not args.purge:
+        p.error("--keep-whoop-grant only makes sense with --purge")
 
     db_path = args.db or resolve_db()
     if not os.path.exists(db_path):
@@ -185,7 +228,21 @@ def main():
     cur = conn.execute(
         "DELETE FROM access_tokens WHERE adapter=? AND account_key=?", (adapter, key))
     msg = f"Revoked {cur.rowcount} token(s) for {adapter}:{key}."
+    conn.commit()   # devices are logged out even if the WHOOP step below stops the purge
+    whoop_kept = False
+    if args.purge and adapter == "whoop":
+        freed, note = revoke_whoop_grant(db_path, key)
+        if not freed:
+            if not args.keep_whoop_grant:
+                sys.exit(f"{msg} NOT purged: {note}. The member may still hold a WHOOP "
+                         "slot; rerun, or add --keep-whoop-grant to purge locally anyway.")
+            whoop_kept = True
+        else:
+            msg += f" {note}"
     if args.purge:
+        # Again: a pending code may have been exchanged while WHOOP was answering.
+        conn.execute("DELETE FROM access_tokens WHERE adapter=? AND account_key=?",
+                     (adapter, key))
         conn.execute("DELETE FROM tool_usage WHERE adapter=? AND account_key=?",
                      (adapter, key))
         conn.execute("DELETE FROM daily_activity WHERE adapter=? AND account_key=?",
@@ -218,15 +275,13 @@ def main():
             print("A running gateway stops the account's worker within about a minute.")
         print("Reminder: also delete the person in PostHog "
               "(EU project → People) to complete the off-boarding.")
-    if args.purge and adapter == "whoop":
-        # The purge drops our only handle on the member's WHOOP grant, but the
-        # grant itself (and its slot under the app tier's member cap) stays at
-        # WHOOP. The WHOOP_MEMBER_CAP gate and the report's slot line count our
-        # account rows, so they now undercount by one until the member
-        # disconnects the app in WHOOP (or the grant is revoked via
-        # DELETE /developer/v2/user/access before purging).
-        print("WARNING: the WHOOP grant is NOT revoked at WHOOP — this member "
-              "still holds a slot under WHOOP_MEMBER_CAP, but the gate and "
+    if whoop_kept:
+        # --keep-whoop-grant: the purge dropped our only handle on the grant. If
+        # it (and its slot under the member cap) is still there, the
+        # WHOOP_MEMBER_CAP gate and the report's slot line, which count our
+        # account rows, undercount by one until the member disconnects the app.
+        print(f"WARNING: WHOOP did not confirm the revocation ({note}) — this member "
+              "may still hold a slot under WHOOP_MEMBER_CAP, but the gate and "
               "`mmcp report` no longer count it.")
 
 

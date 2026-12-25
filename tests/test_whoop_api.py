@@ -3,6 +3,7 @@ Async functions are driven with asyncio.run — no async test plugin needed."""
 import asyncio
 import json
 import time
+import httpx
 import pytest
 from missingmcp import store
 from missingmcp.adapters.whoop.api import WhoopApi, WhoopAuthError
@@ -140,3 +141,38 @@ def test_persistent_401_after_refresh_raises(fake_whoop):
     _seed(conn, cfg, blob)
     with pytest.raises(WhoopAuthError):
         asyncio.run(api.get(conn, KEY, blob, "/v2/cycle"))
+
+
+def _during_refresh(monkeypatch, action):
+    """Run `action` while the refresh request is on the wire (another process)."""
+    real = httpx.AsyncClient.post
+
+    async def post(self, *args, **kwargs):
+        response = await real(self, *args, **kwargs)
+        action()
+        return response
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+
+
+def test_invalid_grant_after_another_process_rotated_keeps_the_account(fake_whoop, monkeypatch):
+    # revoke.py and the gateway sent the same refresh token; the loser must use the
+    # winner's stored pair, not delete the account.
+    cfg = _cfg(fake_whoop)
+    conn = store.init_db(":memory:")
+    old, new = _blob(expires_in=-10), _blob(access="at-won", refresh="rt-won")
+    _seed(conn, cfg, old)
+    fake_whoop.refresh_fails = True
+    _during_refresh(monkeypatch, lambda: _seed(conn, cfg, new))
+    got = asyncio.run(WhoopApi(cfg).ensure_fresh(conn, KEY, old))
+    assert got == new
+    assert store.account_exists(conn, "whoop", KEY)
+
+
+def test_refresh_never_revives_an_account_purged_meanwhile(fake_whoop, monkeypatch):
+    cfg = _cfg(fake_whoop)
+    conn = store.init_db(":memory:")
+    old = _blob(expires_in=-10)
+    _seed(conn, cfg, old)
+    _during_refresh(monkeypatch, lambda: store.delete_account(conn, "whoop", KEY))
+    asyncio.run(WhoopApi(cfg).ensure_fresh(conn, KEY, old))
+    assert not store.account_exists(conn, "whoop", KEY)
