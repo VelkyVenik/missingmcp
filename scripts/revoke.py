@@ -192,11 +192,14 @@ def main():
     conn.commit()
     if args.purge and adapter == "garmin":   # the only worker-based adapter
         # Like the gateway: users/ lives in DATA_DIR even when the DB doesn't.
-        data_dir = os.environ.get("DATA_DIR") or os.path.dirname(db_path)
+        data_dir = os.environ.get("DATA_DIR") or (
+            "/data" if os.environ.get("DB_PATH") and not args.db else os.path.dirname(db_path))
         msg += f" Removed {purge_worker_dirs(conn, data_dir, key)} worker token directory(ies)."
     posthog_event("account_revoked", key, {"adapter": adapter, "purged": bool(args.purge)})
     print(msg)
     if args.purge:
+        if adapter == "garmin":
+            print("A running gateway stops the account's worker within about a minute.")
         print("Reminder: also delete the person in PostHog "
               "(EU project → People) to complete the off-boarding.")
     if args.purge and adapter == "whoop":

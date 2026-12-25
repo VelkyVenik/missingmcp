@@ -519,7 +519,8 @@ def build_app(config: Config) -> Starlette:
                     await asyncio.to_thread(sso_probe.run)
                 _flush_usage()   # buffered tool_usage counts, one commit
                 with contextlib.suppress(Exception):
-                    for manager in managers.values():
+                    for name, manager in managers.items():
+                        await manager.drop_purged(lambda name=name: store.account_keys(conn, name))
                         await manager.reap_idle()
                         await manager.persist_rotated()
                     store.cleanup_expired_codes(conn)

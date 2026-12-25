@@ -2,6 +2,8 @@ import asyncio
 import json
 import os
 import stat
+import subprocess
+import sys
 import time
 import pytest
 from missingmcp import workers
@@ -639,6 +641,30 @@ async def test_persist_rotated_captures_worker_rotation(tmp_path, fake_worker):
     await mgr.persist_rotated()
     assert persisted == [("me@x.cz", '{"v": 2}')]         # unchanged since — no re-persist
     mgr.shutdown()
+
+
+async def test_drop_purged_kills_the_worker_and_deletes_its_directory(tmp_path):
+    # A real process that keeps recreating its token file, like a worker saving a
+    # rotation after the purge script deleted the directory.
+    script = ("import os, sys, time\n"
+              "while True:\n"
+              "    os.makedirs(sys.argv[1], exist_ok=True)\n"
+              "    open(os.path.join(sys.argv[1], 'garmin_tokens.json'), 'w').write('{}')\n"
+              "    time.sleep(0.01)\n")
+    cfg = _config(tmp_path)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), persist=lambda k, b: None)
+    for key in ("gone@x.cz", "evicted@x.cz", "kept@x.cz"):
+        mgr._materialize(key, "{}")
+    proc = subprocess.Popen([sys.executable, "-c", script, mgr._workdir("gone@x.cz")])
+    try:
+        mgr._workers["gone@x.cz"] = workers.WorkerHandle("gone@x.cz", 1, proc, 0.0, inflight=1)
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert proc.poll() is not None
+        await asyncio.sleep(0.05)
+        assert [p.name for p in (tmp_path / "users").iterdir()] == ["kept@x.cz"]
+        assert mgr.active_count() == 0
+    finally:
+        proc.kill()
 
 
 async def test_persist_rotated_skips_torn_file_until_it_parses(tmp_path, fake_worker):

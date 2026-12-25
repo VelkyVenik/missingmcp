@@ -29,7 +29,8 @@ def load_script(name: str):
 
 @pytest.fixture(autouse=True)
 def _no_data_dir(monkeypatch):
-    monkeypatch.delenv("DATA_DIR", raising=False)   # never the developer's own
+    for var in ("DATA_DIR", "DB_PATH"):             # never the developer's own
+        monkeypatch.delenv(var, raising=False)
 
 
 def run_script(name: str, argv: list[str], capsys, monkeypatch) -> str:
@@ -232,6 +233,18 @@ def test_purge_removes_a_legacy_directory_only_when_no_account_owns_it(
     run_script("revoke", ["--db", seeded_db, "--account", "bob+run@example.com", "--purge"],
                capsys, monkeypatch)
     assert d.exists() == other_exists
+
+
+def test_purge_uses_the_gateways_default_data_dir_with_db_path(
+        seeded_db, capsys, monkeypatch):
+    # DB_PATH set, DATA_DIR not: the gateway keeps users/ in /data, not by the DB.
+    mod = load_script("revoke")
+    seen = []
+    monkeypatch.setattr(mod, "purge_worker_dirs", lambda conn, d, key: seen.append(d) or 0)
+    monkeypatch.setenv("DB_PATH", seeded_db)
+    monkeypatch.setattr(sys, "argv", ["revoke.py", "--account", "alice@example.com", "--purge"])
+    mod.main()
+    assert seen == ["/data"]
 
 
 def test_purge_runs_on_plain_python(seeded_db, tmp_path):

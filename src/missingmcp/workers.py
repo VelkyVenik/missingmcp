@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -296,6 +297,25 @@ class WorkerManager:
             async with lock:
                 if key in self._workers:
                     self._read_back_and_persist(key, "periodic")
+
+    async def drop_purged(self, account_keys) -> None:
+        """Stop the worker and delete the token directory of every account this
+        process has served that is gone from the store (`scripts/revoke.py
+        --purge`). The script can't do it alone: a live worker that rotates its
+        tokens creates the directory again. `account_keys()` -> the stored keys."""
+        for key in set(self._persisted) - account_keys():
+            async with self._locks[key]:
+                if key in account_keys():        # signed in again meanwhile
+                    continue
+                h = self._workers.pop(key, None)
+                if h is not None:
+                    # Killed, in-flight calls included: nothing may write after the delete.
+                    h.process.kill()
+                    self._cooling[h.port] = (h.process, self._clock())
+                    await asyncio.to_thread(h.process.wait, 5)
+                shutil.rmtree(os.path.dirname(self._workdir(key)), ignore_errors=True)
+                self._persisted.pop(key, None)
+                log("worker-purged", had_worker=h is not None)
 
     async def reap_idle(self) -> None:
         now = self._clock()
