@@ -313,9 +313,18 @@ class WorkerManager:
                     h.process.kill()
                     self._cooling[h.port] = (h.process, self._clock())
                     await asyncio.to_thread(h.process.wait, 5)
-                shutil.rmtree(os.path.dirname(self._workdir(key)), ignore_errors=True)
-                self._persisted.pop(key, None)
-                log("worker-purged", had_worker=h is not None)
+                # The key is forgotten only once a later tick finds the directory
+                # gone: that retries a failed delete and catches a last write by a
+                # just-evicted worker that was still shutting down.
+                user_dir = os.path.dirname(self._workdir(key))
+                if not os.path.exists(user_dir):
+                    self._persisted.pop(key, None)
+                    continue
+                try:
+                    shutil.rmtree(user_dir)
+                    log("worker-purged", had_worker=h is not None)
+                except OSError as e:
+                    log_exc("worker-purge-failed", e, error=type(e).__name__)
 
     async def reap_idle(self) -> None:
         now = self._clock()

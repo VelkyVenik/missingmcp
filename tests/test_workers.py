@@ -663,8 +663,30 @@ async def test_drop_purged_kills_the_worker_and_deletes_its_directory(tmp_path):
         await asyncio.sleep(0.05)
         assert [p.name for p in (tmp_path / "users").iterdir()] == ["kept@x.cz"]
         assert mgr.active_count() == 0
+        mgr._persisted.pop("gone@x.cz")
+        # A just-evicted worker's last write lands after the delete: next tick gets it.
+        os.makedirs(mgr._workdir("evicted@x.cz"))
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert [p.name for p in (tmp_path / "users").iterdir()] == ["kept@x.cz"]
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert set(mgr._persisted) == {"kept@x.cz"}       # confirmed gone, forgotten
     finally:
         proc.kill()
+
+
+async def test_drop_purged_retries_a_failed_delete(tmp_path, monkeypatch):
+    cfg = _config(tmp_path)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), persist=lambda k, b: None)
+    mgr._materialize("gone@x.cz", "{}")
+
+    def broken(path):
+        raise PermissionError(path)
+    with monkeypatch.context() as m:
+        m.setattr(workers.shutil, "rmtree", broken)
+        await mgr.drop_purged(set)
+    assert (tmp_path / "users" / "gone@x.cz").exists()
+    await mgr.drop_purged(set)
+    assert not (tmp_path / "users" / "gone@x.cz").exists()
 
 
 async def test_persist_rotated_skips_torn_file_until_it_parses(tmp_path, fake_worker):
