@@ -3,15 +3,15 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
 import httpx
-from .log import log, log_error, log_exc
-
-_SAFE = re.compile(r"[^A-Za-z0-9_.@-]")
+from .log import log, log_warn, log_error, log_exc
+from .workdir import workdir_name
 
 # A freed port stays out of _alloc_port until its previous owner is observed
 # dead. Escalate to SIGKILL if SIGTERM is ignored, and hard-expire the hold so
@@ -77,6 +77,12 @@ class WorkerStartError(Exception):
     never answered /healthz within `worker_startup_timeout`."""
 
 
+class WorkerSpawnBusy(Exception):
+    """Too many other workers are booting and no slot came free in time. Nothing
+    is wrong with this account, so deliberately NOT a WorkerStartError: the
+    client must retry, not be told to sign in again."""
+
+
 class WorkerCredentialsRejected(WorkerStartError):
     """The worker came up and decided it can't serve this account — the stored
     tokens went stale. Expected and self-healing: the account needs a fresh
@@ -105,15 +111,19 @@ class WorkerHandle:
 
 
 class WorkerManager:
-    def __init__(self, config, forward, spawn=None, clock=time.monotonic, persist=None):
+    def __init__(self, config, forward, spawn=None, clock=time.monotonic, persist=None,
+                 load=None):
         self._cfg = config
         self._forward = forward
         self._clock = clock
         self._spawn_fn = spawn or self._default_spawn
         self._persist = persist            # (key, blob) -> None; writes the store
+        self._load = load                  # (key) -> the store's current blob | None
         self._workers: dict[str, WorkerHandle] = {}
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._reserved: set[int] = set()   # ports being spawned but not yet registered
+        limit = config.worker_spawn_concurrency
+        self._spawn_slots = asyncio.Semaphore(limit) if limit > 0 else None
         self._port_cursor = config.worker_port_start
         # Ports of terminated workers, held until their process is observed
         # dead: a SIGTERMed uvicorn still answers /healthz for a moment, and
@@ -127,7 +137,15 @@ class WorkerManager:
 
     # --- public ---------------------------------------------------------
 
-    async def ensure_worker(self, key: str, blob: str) -> int:
+    async def ensure_worker(self, key: str, blob: str, admit=None) -> int:
+        """Port of the account's healthy worker, booting one if needed.
+
+        `admit`: async callback run once a boot slot is held, right before the
+        boot. It returns the blob to boot with (the caller's may have been
+        replaced while it queued) or raises to call the boot off."""
+        # Before the account lock: requests queued behind it share one wait
+        # instead of each starting its own when the previous one gives up.
+        slot_deadline = self._clock() + self._cfg.worker_startup_timeout
         async with self._locks[key]:
             h = self._workers.get(key)
             if h is not None and h.process.poll() is None:
@@ -144,100 +162,135 @@ class WorkerManager:
                 # it: a momentarily slow /healthz on a busy worker must not kill
                 # the live stream (mirrors the inflight guard in reap_idle /
                 # _enforce_cap). Only an idle *and* unhealthy worker is replaced.
-                if healthy or h.inflight > 0:
+                # So is an idle one booted with credentials a new sign-in has replaced.
+                superseded = self._superseded(key)
+                if h.inflight > 0 or (healthy and not superseded):
                     h.last_active = self._clock()
                     return h.port
+                if superseded:
+                    # Gone before the new credentials reach the directory: a last
+                    # write of its own would pass for a rotation of them.
+                    await self._kill(h)
             if h is not None:
                 self._terminate(h)
                 self._workers.pop(key, None)
-            self._enforce_cap()
-            # The previous worker may have rotated its tokens after the caller
-            # read `blob` from the store (dead worker, or a replace) — persist
-            # the rotation and materialize IT; writing the stale argument would
-            # replay a token the upstream already retired.
-            rotated = self._read_back_and_persist(key, "respawn")
-            if rotated is not None:
-                blob = rotated
-            token_dir = self._materialize(key, blob)
-            # Reserve the port across the awaited spawn/health-check. Without this,
-            # a concurrent ensure_worker for a *different* key (own lock) would see
-            # the same lowest free port — _alloc_port reads _workers, which isn't
-            # updated until after the awaits below — and collide (EADDRINUSE).
-            port = self._alloc_port()
-            self._reserved.add(port)
+            await self._acquire_spawn_slot(key, slot_deadline)
             try:
-                t0 = self._clock()
-                log("worker-spawn", port=port, account=key,
-                    cmd=" ".join(self._forward.command()), token_dir=token_dir)
-                try:
-                    proc = self._spawn_fn(key, port, token_dir)
-                except Exception as e:  # noqa: BLE001 - spawn failed (e.g. binary not on PATH)
-                    log_exc("worker-spawn-failed", e, error=str(e),
-                            cmd=" ".join(self._forward.command()))
-                    raise WorkerStartError(f"spawn failed: {type(e).__name__}") from e
-                # One budget for the whole boot — health AND sign-in outcome —
-                # so the bump to background login didn't widen the startup SLA.
-                deadline = self._clock() + self._cfg.worker_startup_timeout
-                try:
-                    outcome = await self._wait_healthy(port, proc, deadline)
-                    path = getattr(proc, "readiness_path", None)
-                    if outcome == "healthy" and path is not None:
-                        login = await self._wait_login(port, proc, deadline, path)
-                        if login == "failed":
-                            self._stop_process(proc, port)
-                            log("worker-login-rejected", port=port, account=key)
-                            raise WorkerCredentialsRejected(
-                                f"worker for {key[:3]}*** reported a failed sign-in during startup")
-                        if login == "timeout":
-                            self._stop_process(proc, port)
-                            log("worker-login-timeout", port=port,
-                                startup_timeout=self._cfg.worker_startup_timeout)
-                            raise WorkerStartError(
-                                f"worker for {key[:3]}*** did not resolve its sign-in in time")
-                        if login == "exited":
-                            outcome = "exited"   # shared exit handling below
-                except asyncio.CancelledError:
-                    # The caller's request vanished mid-boot (a client disconnect
-                    # cancels the handler task). The process is not yet registered,
-                    # and `finally` below un-reserves its port — left running it
-                    # would hold a port the allocator considers free. Stop it so
-                    # the port cools down like every other terminated worker's.
-                    self._stop_process(proc, port)
-                    raise
-                if outcome != "healthy":
-                    rc = proc.poll()
-                    # Through _stop_process so a bound-but-unhealthy process
-                    # cools its port down like every other terminated worker.
-                    self._stop_process(proc, port)
-                    # Two very different failures used to share one event (and one
-                    # error-level alert): a worker that quit by itself because the
-                    # account's credentials are stale — routine, the user fixes it
-                    # by signing in again — and a worker that broke. Keep them apart
-                    # so the noisy one can't drown out the one worth waking up for.
-                    #
-                    # Only a CLEAN exit is the routine one: garmin_mcp prints
-                    # "OAuth tokens not found ... Exiting." and returns 0. A non-zero
-                    # or signalled exit (crash, rc=137 OOM kill, segfault) is a real
-                    # fault and must stay loud — filing it as stale credentials would
-                    # hide exactly the outage this split exists to surface.
-                    if outcome == "exited" and rc == 0:
-                        log("worker-exited-early", port=port, returncode=rc, account=key)
-                        raise WorkerCredentialsRejected(
-                            f"worker for {key[:3]}*** exited during startup (rc={rc})")
-                    if outcome == "exited":
-                        log("worker-died", port=port, returncode=rc, account=key)
-                        raise WorkerStartError(
-                            f"worker for {key[:3]}*** died during startup (rc={rc})")
-                    log("worker-unhealthy", port=port, returncode=rc,
-                        startup_timeout=self._cfg.worker_startup_timeout)
-                    raise WorkerStartError(f"worker for {key[:3]}*** failed to become healthy")
-                self._workers[key] = WorkerHandle(key, port, proc, self._clock())
-                log("worker-started", port=port, account=key,
-                    ms=int((self._clock() - t0) * 1000))
-                self.write_snapshot()
-                return port
+                if admit is not None:
+                    blob = await admit()
+                return await self._spawn_worker(key, blob)
             finally:
-                self._reserved.discard(port)
+                if self._spawn_slots is not None:
+                    self._spawn_slots.release()
+
+    async def _acquire_spawn_slot(self, key: str, deadline: float) -> None:
+        """Queue for a boot slot until `deadline`. The boot's own budget
+        (`worker_startup_timeout`) starts only once the slot is held."""
+        slots = self._spawn_slots
+        if slots is None:
+            return
+        try:
+            if slots.locked():   # a free slot is taken even past the deadline
+                async with asyncio.timeout(max(0.0, deadline - self._clock())):
+                    await slots.acquire()
+            else:
+                await slots.acquire()
+        except TimeoutError:
+            log_warn("worker-spawn-busy", account=key,
+                     limit=self._cfg.worker_spawn_concurrency)
+            raise WorkerSpawnBusy("no worker boot slot came free in time") from None
+
+    async def _spawn_worker(self, key: str, blob: str) -> int:
+        """Boot and register the account's worker. The caller holds the
+        account's lock and a boot slot."""
+        self._enforce_cap()
+        # The previous worker may have rotated its tokens after the caller
+        # read `blob` from the store (dead worker, or a replace) — persist
+        # the rotation and materialize IT; writing the stale argument would
+        # replay a token the upstream already retired.
+        rotated = self._read_back_and_persist(key, "respawn")
+        if rotated is not None:
+            blob = rotated
+        token_dir = self._materialize(key, blob)
+        # Reserve the port across the awaited spawn/health-check. Without this,
+        # a concurrent ensure_worker for a *different* key (own lock) would see
+        # the same lowest free port — _alloc_port reads _workers, which isn't
+        # updated until after the awaits below — and collide (EADDRINUSE).
+        port = self._alloc_port()
+        self._reserved.add(port)
+        try:
+            t0 = self._clock()
+            log("worker-spawn", port=port, account=key,
+                cmd=" ".join(self._forward.command()), token_dir=token_dir)
+            try:
+                proc = self._spawn_fn(key, port, token_dir)
+            except Exception as e:  # noqa: BLE001 - spawn failed (e.g. binary not on PATH)
+                log_exc("worker-spawn-failed", e, error=str(e),
+                        cmd=" ".join(self._forward.command()))
+                raise WorkerStartError(f"spawn failed: {type(e).__name__}") from e
+            # One budget for the whole boot — health AND sign-in outcome —
+            # so the bump to background login didn't widen the startup SLA.
+            deadline = self._clock() + self._cfg.worker_startup_timeout
+            try:
+                outcome = await self._wait_healthy(port, proc, deadline)
+                path = getattr(proc, "readiness_path", None)
+                if outcome == "healthy" and path is not None:
+                    login = await self._wait_login(port, proc, deadline, path)
+                    if login == "failed":
+                        self._stop_process(proc, port)
+                        log("worker-login-rejected", port=port, account=key)
+                        raise WorkerCredentialsRejected(
+                            f"worker for {key[:3]}*** reported a failed sign-in during startup")
+                    if login == "timeout":
+                        self._stop_process(proc, port)
+                        log("worker-login-timeout", port=port,
+                            startup_timeout=self._cfg.worker_startup_timeout)
+                        raise WorkerStartError(
+                            f"worker for {key[:3]}*** did not resolve its sign-in in time")
+                    if login == "exited":
+                        outcome = "exited"   # shared exit handling below
+            except asyncio.CancelledError:
+                # The caller's request vanished mid-boot (a client disconnect
+                # cancels the handler task). The process is not yet registered,
+                # and `finally` below un-reserves its port — left running it
+                # would hold a port the allocator considers free. Stop it so
+                # the port cools down like every other terminated worker's.
+                self._stop_process(proc, port)
+                raise
+            if outcome != "healthy":
+                rc = proc.poll()
+                # Through _stop_process so a bound-but-unhealthy process
+                # cools its port down like every other terminated worker.
+                self._stop_process(proc, port)
+                # Two very different failures used to share one event (and one
+                # error-level alert): a worker that quit by itself because the
+                # account's credentials are stale — routine, the user fixes it
+                # by signing in again — and a worker that broke. Keep them apart
+                # so the noisy one can't drown out the one worth waking up for.
+                #
+                # Only a CLEAN exit is the routine one: garmin_mcp prints
+                # "OAuth tokens not found ... Exiting." and returns 0. A non-zero
+                # or signalled exit (crash, rc=137 OOM kill, segfault) is a real
+                # fault and must stay loud — filing it as stale credentials would
+                # hide exactly the outage this split exists to surface.
+                if outcome == "exited" and rc == 0:
+                    log("worker-exited-early", port=port, returncode=rc, account=key)
+                    raise WorkerCredentialsRejected(
+                        f"worker for {key[:3]}*** exited during startup (rc={rc})")
+                if outcome == "exited":
+                    log("worker-died", port=port, returncode=rc, account=key)
+                    raise WorkerStartError(
+                        f"worker for {key[:3]}*** died during startup (rc={rc})")
+                log("worker-unhealthy", port=port, returncode=rc,
+                    startup_timeout=self._cfg.worker_startup_timeout)
+                raise WorkerStartError(f"worker for {key[:3]}*** failed to become healthy")
+            self._workers[key] = WorkerHandle(key, port, proc, self._clock())
+            log("worker-started", port=port, account=key,
+                ms=int((self._clock() - t0) * 1000))
+            self.write_snapshot()
+            return port
+        finally:
+            self._reserved.discard(port)
 
     async def persist_rotated(self) -> None:
         """Capture worker-written token rotations into the store — the periodic
@@ -252,6 +305,32 @@ class WorkerManager:
             async with lock:
                 if key in self._workers:
                     self._read_back_and_persist(key, "periodic")
+
+    async def drop_purged(self, account_keys) -> None:
+        """Stop the worker and delete the token directory of every account this
+        process has served that is gone from the store (`scripts/revoke.py
+        --purge`). The script can't do it alone: a live worker that rotates its
+        tokens creates the directory again. `account_keys()` -> the stored keys."""
+        for key in set(self._persisted) - account_keys():
+            async with self._locks[key]:
+                if key in account_keys():        # signed in again meanwhile
+                    continue
+                h = self._workers.pop(key, None)
+                if h is not None:
+                    # Killed, in-flight calls included: nothing may write after the delete.
+                    await self._kill(h)
+                # The key is forgotten only once a later tick finds the directory
+                # gone: that retries a failed delete and catches a last write by a
+                # just-evicted worker that was still shutting down.
+                user_dir = os.path.dirname(self._workdir(key))
+                if not os.path.exists(user_dir):
+                    self._persisted.pop(key, None)
+                    continue
+                try:
+                    shutil.rmtree(user_dir)
+                    log("worker-purged", had_worker=h is not None)
+                except OSError as e:
+                    log_exc("worker-purge-failed", e, error=type(e).__name__)
 
     async def reap_idle(self) -> None:
         now = self._clock()
@@ -356,8 +435,7 @@ class WorkerManager:
             log("worker-evicted", port=oldest.port, account=oldest.key)
 
     def _workdir(self, key: str) -> str:
-        safe = _SAFE.sub("_", key)
-        return os.path.join(self._cfg.data_dir, "users", safe, "tokens")
+        return os.path.join(self._cfg.data_dir, "users", workdir_name(key), "tokens")
 
     def _materialize(self, key: str, blob: str) -> str:
         workdir = self._workdir(key)
@@ -368,6 +446,17 @@ class WorkerManager:
         self._forward.materialize(blob, workdir)
         self._persisted[key] = blob        # the file now mirrors the store
         return workdir
+
+    def _superseded(self, key: str) -> bool:
+        """Did a sign-in replace the credentials the account's worker runs on? Asks
+        the store: the caller's blob may predate a read-back or the sign-in."""
+        return self._load is not None and self._load(key) != self._persisted.get(key)
+
+    async def _kill(self, h: WorkerHandle) -> None:
+        """End the process and wait for it: nothing it writes may land later."""
+        h.process.kill()
+        self._cooling[h.port] = (h.process, self._clock())
+        await asyncio.to_thread(h.process.wait, 5)
 
     def _read_back_and_persist(self, key: str, trigger: str) -> str | None:
         """Persist the worker-rewritten token file to the store when it differs
@@ -393,6 +482,8 @@ class WorkerManager:
         if content is None or content == last:
             return None
         try:
+            if self._load is not None and self._load(key) != last:
+                return None        # a newer sign-in (or a purge) wins over the old worker
             self._persist(key, content)
         except Exception as e:  # noqa: BLE001 - store hiccup: keep the baseline, retry next tick
             log_exc("worker-tokens-persist-failed", e, account=key,

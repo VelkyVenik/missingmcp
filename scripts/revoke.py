@@ -5,14 +5,18 @@ Usage:
   python scripts/revoke.py --list                      # accounts + token counts
   python scripts/revoke.py --account me@x.cz           # ALL garmin tokens for an account
   python scripts/revoke.py --account rohlik:me@x.cz    # adapter-scoped
-  python scripts/revoke.py --account me@x.cz --purge   # + delete stored account & usage
+  python scripts/revoke.py --account me@x.cz --purge   # + delete everything stored for it
   python scripts/revoke.py --account whoop:me@x.cz --purge   # + revoke the grant AT WHOOP first
   python scripts/revoke.py --device ab12cd34           # one device, by token-hash prefix
                                                        #   (prefixes shown by status.py)
 
 Revoking tokens only logs devices out; the account's stored service tokens are
 left intact, so the user simply re-authenticates in Claude. --purge also deletes
-the encrypted account row and its usage metrics (full off-boarding). The running
+everything stored for the account (a GDPR deletion): the encrypted account row,
+pending sign-in codes, usage metrics and the worker's token directory. Data tied
+to the email alone (newsletter signup, suggestions, mail campaign rows, donor
+email) goes too, unless the email still has an account on another connector.
+Backups and logs keep their copies until they expire. The running
 gateway re-checks the DB on every request, so revocation takes effect immediately.
 
 WHOOP: a --purge first revokes the member's grant at WHOOP (DELETE
@@ -32,6 +36,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
+import shutil
 import sqlite3
 import sys
 import urllib.request
@@ -77,6 +83,53 @@ def parse_account(value: str) -> tuple[str, str]:
     return adapter.strip().lower(), key.strip().lower()
 
 
+def purge_worker_dirs(conn, data_dir: str, key: str) -> str:
+    """Remove the plaintext token files the garmin worker used, including a
+    directory left under the pre-2026-12-25 name. Returns what was done."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+    from missingmcp.workdir import legacy_workdir_name, workdir_name
+    names = {workdir_name(key)}
+    legacy = legacy_workdir_name(key)
+    users = os.path.join(data_dir, "users")
+    note = ""
+    # a+b@x used to live in a_b@x, together with a!b@x and a_b@x itself: while any
+    # of those has an account, the files there may be theirs.
+    if not any(legacy_workdir_name(r["account_key"]) == legacy for r in conn.execute(
+            "SELECT account_key FROM accounts WHERE adapter='garmin'")):
+        names.add(legacy)
+    elif legacy not in names and os.path.isdir(os.path.join(users, legacy)):
+        note = f" Kept users/{legacy}: another account may own it, check by hand."
+    removed = 0
+    for name in names:
+        path = os.path.join(users, name)
+        # Never users/ itself or anything outside it, whatever was typed as the key.
+        if os.path.dirname(os.path.realpath(path)) == os.path.realpath(users) and os.path.isdir(path):
+            shutil.rmtree(path)
+            removed += 1
+    return f" Removed {removed} worker token directory(ies).{note}"
+
+
+def purge_email(conn, email: str) -> int:
+    """Delete the rows keyed by email alone. Donations stay for the books, without
+    the email, and so do mails sent in the last day: they still count toward the
+    provider's rolling quota. Returns the number of rows touched."""
+    n = 0
+    for row in conn.execute(
+            "SELECT rowid FROM campaign_sends WHERE lower(email)=? "
+            "AND sent_at >= datetime('now', '-25 hours')", (email,)).fetchall():
+        anon = "purged-" + secrets.token_hex(8)
+        # Delivery outcomes stay; an open one ('unknown') must never be requeued.
+        n += conn.execute("UPDATE campaign_sends SET email=?, unsub_token=?, "
+                          "status=CASE WHEN status IN ('sent','bounced') THEN status "
+                          "ELSE 'unsubscribed' END, "
+                          "message_id=NULL, last_error=NULL WHERE rowid=?",
+                          (anon, anon, row["rowid"])).rowcount
+    for table in ("subscribers", "suggestions", "campaign_sends", "unsubscribes"):
+        n += conn.execute(f"DELETE FROM {table} WHERE lower(email)=?", (email,)).rowcount
+    n += conn.execute("UPDATE beers SET email=NULL WHERE lower(email)=?", (email,)).rowcount
+    return n
+
+
 def revoke_whoop_grant(db_path: str, key: str) -> tuple[bool, str]:
     """Revoke the member's grant at WHOOP through the gateway's own client
     (refresh + persist the rotated token first — WHOOP rotates on every use).
@@ -112,7 +165,7 @@ def main():
     p = argparse.ArgumentParser(description="Revoke gateway access tokens.")
     p.add_argument("--db", default=None, help="SQLite DB path (default: auto-resolve)")
     p.add_argument("--purge", action="store_true",
-                   help="with --account: also delete the stored account row + usage metrics")
+                   help="with --account: also delete everything stored for the account")
     p.add_argument("--keep-whoop-grant", action="store_true",
                    help="with a whoop --purge: purge locally even if the grant can't be "
                         "revoked at WHOOP (the member keeps a WHOOP slot)")
@@ -164,9 +217,12 @@ def main():
             for r in rows:
                 print(f"  {r['token_hash'][:16]}…  {r['adapter']}:{r['account_key']}")
             sys.exit(f"Ambiguous prefix — {len(rows)} tokens match; give more characters.")
-        conn.execute("DELETE FROM access_tokens WHERE token_hash=?",
-                     (rows[0]["token_hash"],))
+        cur = conn.execute("DELETE FROM access_tokens WHERE token_hash=?",
+                           (rows[0]["token_hash"],))
         conn.commit()
+        if cur.rowcount == 0:   # the device refreshed its token since the lookup
+            sys.exit(f"Token {prefix}… was just replaced by a refresh — nothing revoked. "
+                     "Get the new prefix from status.py and try again.")
         print(f"Revoked device {prefix}… of "
               f"{rows[0]['adapter']}:{rows[0]['account_key']}.")
         return
@@ -197,12 +253,26 @@ def main():
             "DELETE FROM accounts WHERE adapter=? AND account_key=?", (adapter, key))
         msg += (" Purged the stored account + usage." if purged.rowcount
                 else " No stored account row to purge.")
+        others = [r["adapter"] for r in conn.execute(
+            "SELECT adapter FROM accounts WHERE account_key=? ORDER BY adapter", (key,))]
+        if others:   # the unsubscribe must keep protecting an address still in use
+            msg += (f" Kept the mailing records: the email still has an account on "
+                    f"{', '.join(others)}.")
+        else:
+            msg += f" Purged {purge_email(conn, key)} mailing/donation record(s)."
     else:
         msg += " They must reconnect in Claude."
     conn.commit()
+    if args.purge and adapter == "garmin":   # the only worker-based adapter
+        # Like the gateway: users/ lives in DATA_DIR even when the DB doesn't.
+        data_dir = os.environ.get("DATA_DIR") or (
+            "/data" if os.environ.get("DB_PATH") and not args.db else os.path.dirname(db_path))
+        msg += purge_worker_dirs(conn, data_dir, key)
     posthog_event("account_revoked", key, {"adapter": adapter, "purged": bool(args.purge)})
     print(msg)
     if args.purge:
+        if adapter == "garmin":
+            print("A running gateway stops the account's worker within about a minute.")
         print("Reminder: also delete the person in PostHog "
               "(EU project → People) to complete the off-boarding.")
     if whoop_kept:

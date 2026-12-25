@@ -13,6 +13,7 @@ from starlette.routing import Route
 from starlette.middleware.base import BaseHTTPMiddleware
 from . import backup, mailer, store, oauth, pages, proxy, security, telemetry, usage
 from .config import load_config, Config
+from .gate import HeavyCallGate
 from .workers import WorkerManager
 from .adapters import build_adapters, RETIRED_ADAPTERS
 from .adapters.garmin.probe import SsoProbe
@@ -66,16 +67,23 @@ def build_app(config: Config) -> Starlette:
         # WorkerManager's read-back path: a worker-rotated credential file goes
         # straight back into the store (persist-before-use, worker edition).
         def persist(key, blob):
-            store.upsert_account(conn, adapter_name, key, blob, config.gateway_secret)
+            store.update_account_blob(conn, adapter_name, key, blob, config.gateway_secret)
         return persist
 
-    managers = {a.name: WorkerManager(config, a.forward, persist=_persist_blob(a.name))
+    def _load_blob(adapter_name):
+        return lambda key: store.get_account_tokens(conn, adapter_name, key,
+                                                    config.gateway_secret)
+
+    managers = {a.name: WorkerManager(config, a.forward, persist=_persist_blob(a.name),
+                                      load=_load_blob(a.name))
                 for a in adapters.values()
                 if not is_remote(a.forward) and not is_local(a.forward)}
     # 30 min CSRF TTL: people hunt for passwords / wait on MFA mails longer than
     # 10 min; tokens are one-time-consume, so the longer life costs nothing.
     auth_state = oauth.AuthState(security.CsrfStore(ttl=1800))
     rate = security.RateLimiter()
+    heavy_gate = HeavyCallGate(config.heavy_calls_per_account, config.heavy_calls_total,
+                               proxy.HEAVY_CALL_WAIT_S)
     usage_buf = store.UsageBuffer()   # tool_usage counts, flushed by the lifespan loop
     bk = backup.Backup(config)
     ml = mailer.Mailer(config)
@@ -441,7 +449,7 @@ def build_app(config: Config) -> Starlette:
         async def register(request):
             if not rate.check(f"oauth:{request.client.host}", 20, 60):
                 return JSONResponse({"error": "rate_limited"}, status_code=429)
-            return await oauth.register_client(request, conn, adapter)
+            return await oauth.register_client(request, conn, config, adapter)
 
         async def authz_get(request):
             # Throttle per IP like register/token: authz_get mutates process-local
@@ -469,7 +477,7 @@ def build_app(config: Config) -> Starlette:
             async def handler(request):
                 return await proxy.handle_mcp(request, method, adapter, conn, manager,
                                               config, config.gateway_secret, rate,
-                                              usage=usage_buf)
+                                              usage=usage_buf, gate=heavy_gate)
             return handler
 
         routes = [
@@ -516,7 +524,8 @@ def build_app(config: Config) -> Starlette:
                     await asyncio.to_thread(sso_probe.run)
                 _flush_usage()   # buffered tool_usage counts, one commit
                 with contextlib.suppress(Exception):
-                    for manager in managers.values():
+                    for name, manager in managers.items():
+                        await manager.drop_purged(lambda name=name: store.account_keys(conn, name))
                         await manager.reap_idle()
                         await manager.persist_rotated()
                     store.cleanup_expired_codes(conn)

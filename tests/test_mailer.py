@@ -276,6 +276,21 @@ def test_unsubscribe_after_requeue_is_never_mailed(tmp_path, api):
     assert store.campaign_counts(conn, cid)["unsubscribed"] == 2
 
 
+def test_recipient_purged_after_the_batch_was_loaded_is_never_mailed(tmp_path, api, monkeypatch):
+    conn = _db(tmp_path)
+    _campaign(conn)
+    load = store.next_pending
+
+    def load_then_purge(*args):
+        rows = load(*args)
+        conn.execute("DELETE FROM campaign_sends WHERE email='u1@x.com'")
+        conn.commit()
+        return rows
+    monkeypatch.setattr(store, "next_pending", load_then_purge)
+    mailer.Mailer(_cfg(tmp_path)).run()
+    assert {c["json"]["to"] for c in api.calls} == {"u0@x.com", "u2@x.com"}
+
+
 def test_unknown_counts_toward_the_daily_cap(tmp_path, api):
     conn = _db(tmp_path, people=4)
     cid = _campaign(conn)

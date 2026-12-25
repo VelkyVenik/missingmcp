@@ -1,6 +1,9 @@
 import asyncio
+import json
 import os
 import stat
+import subprocess
+import sys
 import time
 import pytest
 from missingmcp import workers
@@ -598,6 +601,24 @@ def _token_file(tmp_path, key="me@x.cz"):
     return tmp_path / "users" / key / "tokens" / "garmin_tokens.json"
 
 
+def test_similar_emails_never_share_a_token_file(tmp_path):
+    # a+b@x and a_b@x used to map to one directory: the read-back then stored one
+    # account's Garmin tokens in the other account's row.
+    persisted = []
+    cfg = _config(tmp_path)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=lambda *a: None,
+                                persist=lambda k, b: persisted.append((k, b)))
+    keys = ["a_b@x.cz", "a+b@x.cz", "a!b@x.cz"]
+    for k in keys:
+        mgr._materialize(k, json.dumps({"owner": k}))
+    for k in keys:
+        assert mgr._read_back_and_persist(k, "periodic") is None
+    assert persisted == []
+    assert len({workers.workdir_name(k) for k in keys}) == 3
+    # An ordinary email keeps its directory, so a deploy orphans no token files.
+    assert workers.workdir_name("me.too-1@x.cz") == "me.too-1@x.cz"
+
+
 async def test_persist_rotated_captures_worker_rotation(tmp_path, fake_worker):
     # Garmin rotates the refresh token; the worker (garth) writes the rotation
     # to its token file. The manager must persist that back to the store —
@@ -619,6 +640,90 @@ async def test_persist_rotated_captures_worker_rotation(tmp_path, fake_worker):
     assert persisted == [("me@x.cz", '{"v": 2}')]
     await mgr.persist_rotated()
     assert persisted == [("me@x.cz", '{"v": 2}')]         # unchanged since — no re-persist
+    mgr.shutdown()
+
+
+async def test_drop_purged_kills_the_worker_and_deletes_its_directory(tmp_path):
+    # A real process that keeps recreating its token file, like a worker saving a
+    # rotation after the purge script deleted the directory.
+    script = ("import os, sys, time\n"
+              "while True:\n"
+              "    os.makedirs(sys.argv[1], exist_ok=True)\n"
+              "    open(os.path.join(sys.argv[1], 'garmin_tokens.json'), 'w').write('{}')\n"
+              "    time.sleep(0.01)\n")
+    cfg = _config(tmp_path)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), persist=lambda k, b: None)
+    for key in ("gone@x.cz", "evicted@x.cz", "kept@x.cz"):
+        mgr._materialize(key, "{}")
+    proc = subprocess.Popen([sys.executable, "-c", script, mgr._workdir("gone@x.cz")])
+    try:
+        mgr._workers["gone@x.cz"] = workers.WorkerHandle("gone@x.cz", 1, proc, 0.0, inflight=1)
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert proc.poll() is not None
+        await asyncio.sleep(0.05)
+        assert [p.name for p in (tmp_path / "users").iterdir()] == ["kept@x.cz"]
+        assert mgr.active_count() == 0
+        mgr._persisted.pop("gone@x.cz")
+        # A just-evicted worker's last write lands after the delete: next tick gets it.
+        os.makedirs(mgr._workdir("evicted@x.cz"))
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert [p.name for p in (tmp_path / "users").iterdir()] == ["kept@x.cz"]
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert set(mgr._persisted) == {"kept@x.cz"}       # confirmed gone, forgotten
+    finally:
+        proc.kill()
+
+
+async def test_drop_purged_retries_a_failed_delete(tmp_path, monkeypatch):
+    cfg = _config(tmp_path)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), persist=lambda k, b: None)
+    mgr._materialize("gone@x.cz", "{}")
+
+    def broken(path):
+        raise PermissionError(path)
+    with monkeypatch.context() as m:
+        m.setattr(workers.shutil, "rmtree", broken)
+        await mgr.drop_purged(set)
+    assert (tmp_path / "users" / "gone@x.cz").exists()
+    await mgr.drop_purged(set)
+    assert not (tmp_path / "users" / "gone@x.cz").exists()
+
+
+async def test_new_sign_in_replaces_the_running_worker(tmp_path, fake_worker):
+    # The old worker used to stay, and its next rotation overwrote the new sign-in.
+    class FakeProc:
+        rc = None
+        def poll(self): return self.rc
+        def terminate(self): self.rc = 0
+        def kill(self): self.rc = -9
+        def wait(self, timeout): return self.rc
+
+    db = {"me@x.cz": '{"v": "old"}'}
+    procs = []
+    cfg = _config(tmp_path, worker_port_start=fake_worker.port, worker_port_end=fake_worker.port)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg),
+                                spawn=lambda *a: procs.append(FakeProc()) or procs[-1],
+                                persist=db.__setitem__, load=db.get)
+    await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
+    _token_file(tmp_path).write_text('{"v": "old, rotated"}')
+    await mgr.persist_rotated()
+    assert db["me@x.cz"] == '{"v": "old, rotated"}'
+    await mgr.ensure_worker("me@x.cz", '{"v": "old"}')     # caller loaded before the rotation
+    assert len(procs) == 1                                  # not a sign-in: worker reused
+
+    db["me@x.cz"] = '{"v": "new sign-in"}'
+    _token_file(tmp_path).write_text('{"v": "old, rotated again"}')
+    await mgr.persist_rotated()
+    assert db["me@x.cz"] == '{"v": "new sign-in"}'
+    mgr.request_started("me@x.cz")
+    await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
+    assert len(procs) == 1                                  # never under a live request
+    mgr.request_finished("me@x.cz")
+    # The blob may be the old one: the sign-in can land while the request waits.
+    async def admit(): return db["me@x.cz"]
+    await mgr.ensure_worker("me@x.cz", '{"v": "old, rotated"}', admit=admit)
+    assert len(procs) == 2 and procs[0].rc == -9
+    assert _token_file(tmp_path).read_text() == db["me@x.cz"] == '{"v": "new sign-in"}'
     mgr.shutdown()
 
 
@@ -997,3 +1102,79 @@ def test_pump_keeps_only_the_summary_of_a_pydantic_validation_dump(capsys):
     ])
     assert kept == ["Failed to validate request: 31 validation errors for ClientRequest",
                     "Traceback (most recent call last):", "PingRequest.method"]
+
+
+class _AliveProc:
+    def poll(self): return None
+    def terminate(self): pass
+
+
+def _boot_limited(tmp_path, limit, timeout=5):
+    cfg = _config(tmp_path, worker_spawn_concurrency=limit, worker_startup_timeout=timeout)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=lambda *a: _AliveProc())
+    state = {"now": 0, "peak": 0, "gate": asyncio.Event()}
+
+    async def wait_healthy(port, proc, deadline):
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await state["gate"].wait()
+        state["now"] -= 1
+        return "healthy"
+
+    mgr._wait_healthy = wait_healthy
+    return mgr, state
+
+
+async def test_worker_boots_are_limited_and_queued(tmp_path):
+    # Outage 2026-12-24: unlimited boots on a slow node starved each other until
+    # none came up within the startup budget.
+    mgr, state = _boot_limited(tmp_path, 2)
+    boots = [asyncio.create_task(mgr.ensure_worker(f"u{i}@x.cz", "{}")) for i in range(6)]
+    await asyncio.sleep(0.05)
+    assert state["now"] == 2
+    state["gate"].set()
+    assert len(set(await asyncio.gather(*boots))) == 6
+    assert state["peak"] == 2
+
+
+async def test_no_boot_slot_in_time_is_busy_not_a_start_failure(tmp_path):
+    mgr, state = _boot_limited(tmp_path, 1, timeout=1)
+    first = asyncio.create_task(mgr.ensure_worker("a@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    with pytest.raises(workers.WorkerSpawnBusy):
+        await mgr.ensure_worker("b@x.cz", "{}")
+    cancelled = asyncio.create_task(mgr.ensure_worker("c@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    cancelled.cancel()
+    await asyncio.gather(cancelled, return_exceptions=True)
+    state["gate"].set()
+    await first
+    assert await mgr.ensure_worker("b@x.cz", "{}")   # the slot came back
+
+
+async def test_same_account_requests_share_one_wait_for_a_boot_slot(tmp_path):
+    # Each request used to start its own full wait when the one before it on
+    # the account lock gave up: five of them meant 5x the timeout.
+    mgr, state = _boot_limited(tmp_path, 1, timeout=1)
+    first = asyncio.create_task(mgr.ensure_worker("a@x.cz", "{}"))
+    await asyncio.sleep(0.05)
+    t0 = time.monotonic()
+    rs = await asyncio.gather(*[mgr.ensure_worker("b@x.cz", "{}") for _ in range(5)],
+                              return_exceptions=True)
+    assert all(isinstance(r, workers.WorkerSpawnBusy) for r in rs)
+    assert time.monotonic() - t0 < 2
+    state["gate"].set()
+    await first
+
+
+async def test_called_off_boot_spawns_nothing_and_frees_the_slot(tmp_path):
+    mgr, state = _boot_limited(tmp_path, 1)
+    state["gate"].set()
+
+    async def off():
+        raise RuntimeError("off")
+
+    with pytest.raises(RuntimeError):
+        await mgr.ensure_worker("a@x.cz", "{}", admit=off)
+    assert mgr.active_count() == 0
+    assert await mgr.ensure_worker("a@x.cz", "{}")

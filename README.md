@@ -162,10 +162,13 @@ Set via environment (or `.env`). See [`.env.example`](.env.example).
 | `WORKER_IDLE_TTL` | no | `900` | Seconds before an idle worker is reaped. |
 | `WORKER_STARTUP_TIMEOUT` | no | `20` | Seconds to wait for a worker to become healthy. |
 | `MAX_WORKERS` | no | `10` | Max concurrent per-user workers. |
+| `WORKER_SPAWN_CONCURRENCY` | no | `8` | Workers booting at the same time; the rest queue for up to `WORKER_STARTUP_TIMEOUT`, then the client gets 503 + `Retry-After` (event `worker-spawn-busy`). Keeps an overloaded node from starting ever more workers that all time out. `0` = no limit. |
+| `HEAVY_CALLS_PER_ACCOUNT` / `HEAVY_CALLS_TOTAL` | no | `1` / `2` | Concurrent CPU-heavy tool calls (the garmin tools that parse FIT files) per account / across all accounts. Further calls queue for up to 45 s (event `heavy-call-queued`), then get a tool error asking to go one at a time (`heavy-call-rejected`). Keep the total below the number of CPU cores. `0` = no limit. |
 | `GARMIN_MCP_STATELESS_HTTP` | no | `true` | Run garmin workers' Streamable HTTP without MCP sessions (passed to every worker explicitly). A replaced worker (eviction, idle reap, crash, deploy) then still serves the client's old `Mcp-Session-Id` instead of answering 404 "Session not found"; the gateway answers GET/DELETE on `/garmin/mcp` with 405 itself. `false` is the rollback switch (session-ful workers, GET/DELETE forwarded). Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` (case-insensitive; empty = default); any other value stops the gateway at startup. |
 | `SSO_PROBE_INTERVAL` | no | `0` (off) | Seconds between browser-impersonated GET probes of Garmin's SSO embed widget, once per sign-in egress (event `sso-probe`, fields `via`, `egress_ip` — the egress's real outgoing IP via `cdn-cgi/trace`; plus `egress-health` per egress: real sign-in outcomes since the previous run, since the GET can't see a blocked credential POST; `egress-ip-changed` when an egress's IP changes, floor 60 s) — an attempt-independent block timeline for diagnosing egress-IP rate-limiting (reliability ticket 12). |
 | `GARMIN_SSO_PROXY` | no | — (direct) | Comma-separated proxy URLs (`http://user:pass@host:port`) on dedicated IPs for the gateway's own Garmin traffic — sign-in, MFA, token verify — instead of the shared host egress that Garmin's SSO rate-limits (ticket 12). Each account sticks to one proxy (by account hash). Sign-in throttling (failing-logins map): one in-flight sign-in per login email (a concurrent one is turned away); a 2 min post-connect hold after a real connection; a "blocked" sign-in cools down only that account for 5 min, without an in-call retry; an egress's breaker trips once ≥2 distinct accounts are blocked on it with no sign-in getting through between, or on ≥10 blocks in an hour, resting it 30 min → 2 h → 6 h → 24 h on repeated trips (back to 30 min after a sign-in gets through). An egress tripped with no sign-in through since is *suspect*: one block on it trips the next step. A sign-in whose block trips its egress is retried once on the next route within the same call (if the first attempt took < 35 s); a block on that retry cools only the account. The rest level, rest end, egress IP and last ok/blocked times persist in the `egress_state` table, so deploys don't reset a burned IP; when the probe sees a route leave from a new IP, its state starts over (`sudo mmcp egress` shows it on hydra). A proxy that can't carry the request at all (port refused, CONNECT refused — curl's `CONNECT tunnel failed` / (5)/(7)/(97); Garmin never saw it) is outcome `egress`, not `blocked`: the account isn't cooled, the egress rests 5 min, and the same sign-in fails over to the next route within the call; only when every route is down does the user see an "unavailable on our side" message. The direct path stays as the last resort (reached only when every proxy is cooling down). Mobile SSO strategies are skipped on proxied sign-ins (they 429 from datacenter fingerprints even on a clean IP). Workers and all other traffic stay direct. Events: `garmin-login-attempt` (`account`, `egress`, `egress_ip`, `outcome`, `message`), `login-breaker-open` / `login-breaker-reject` (`scope`: `account`|`egress`|`egress_down`|`in_flight`|`post_success`, `egress`, `account`, `message`), `sso-probe` per egress (`via`, `message`), `egress-state-restored` at startup (`egress`, `egress_ip`, `rest_level`, `remaining_s`), `egress-state-save-failed` (`egress`, `error`). Logged as host:port only. |
-| `ACCESS_TOKEN_TTL_DAYS` | no | `90` | Bearer token lifetime; user re-authenticates after it. `0` disables expiry. |
+| `ACCESS_TOKEN_TTL_DAYS` | no | `90` | Bearer token lifetime; the client then refreshes it (see `REFRESH_TOKEN_TTL_DAYS`). `0` disables expiry. |
+| `REFRESH_TOKEN_TTL_DAYS` | no | `365` | Refresh-token lifetime, renewed on every refresh (rotated, single use) — a device idle longer than this signs in again. `0` issues no refresh tokens: every device re-authenticates when its access token expires. |
 | `OPERATOR_NAME` / `OPERATOR_EMAIL` | no | — | Shown on the landing page. |
 | `OPERATOR_URL` | no | — | Homepage the operator name links to (footer, trust notes). Unset → plain text. |
 | `WHOOP_CLIENT_ID` / `WHOOP_CLIENT_SECRET` | no | — | Credentials of your WHOOP developer app (see WHOOP connector setup); both unset ⇒ the whoop connector is disabled. |
@@ -253,7 +256,7 @@ python scripts/status.py --detail # + per-account devices (token prefixes),
 python scripts/revoke.py --list                       # accounts + token counts
 python scripts/revoke.py --account [<adapter>:]<key>  # kill-switch: revoke ALL the
                                                       #   account's tokens (bare key = garmin)
-python scripts/revoke.py --account <key> --purge      # + delete stored account & usage
+python scripts/revoke.py --account <key> --purge      # + delete everything stored for it (GDPR)
                                                       #   (whoop: revokes the grant AT WHOOP first,
                                                       #   freeing the member-cap slot; stops if WHOOP
                                                       #   doesn't confirm — --keep-whoop-grant overrides)
@@ -313,7 +316,8 @@ rule: identity + metadata only — never MCP bodies, credentials, or form
 contents; the account email travels only as `distinct_id`. Everything is
 fire-and-forget: a PostHog outage never blocks a request. When off-boarding a
 user (`revoke.py --purge`), also delete the person in PostHog (People → delete)
-to complete the GDPR path.
+to complete the GDPR path. Backups and logs keep their copies until they expire;
+after restoring a backup, repeat the purges made since it was taken.
 
 **Beer supporters** — `scripts/add_beer.py` records a "buy me a beer" donation
 (`buymeacoffee.com/venik`) into a local `beers` audit table and emits a
@@ -420,7 +424,8 @@ gateway refreshes the account's rotating WHOOP tokens itself as needed.
 - **Pin `GARMIN_MCP_REF` to a reviewed commit SHA** — `main` is a floating ref that
   can change without notice (supply-chain).
 - **Revoking access** — access tokens expire after `ACCESS_TOKEN_TTL_DAYS` (default
-  90; the user just re-authenticates in Claude). To revoke sooner — a leaked token
+  90) and the client silently refreshes them; a device unused for
+  `REFRESH_TOKEN_TTL_DAYS` (default 365) signs in again. To revoke sooner — a leaked token
   or a removed user — run `python scripts/revoke.py --account [<adapter>:]<email>` (kill-switch
   for all of that account's tokens). A single device can be revoked with `--device <hash-prefix>` (prefixes are shown by `status.py`).
 - **Run a manual end-to-end smoke test** with a real Garmin account (including the
