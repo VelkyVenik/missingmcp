@@ -272,6 +272,23 @@ def upsert_account(conn, adapter: str, account_key: str, blob: str, secret: str)
     conn.commit()
 
 
+def update_account_blob(conn, adapter: str, account_key: str, blob: str, secret: str) -> None:
+    """Replace the blob of an account that still exists. For a worker's token
+    read-back: the worker can outlive a purge (`scripts/revoke.py --purge`), and
+    an upsert would bring the deleted account back."""
+    conn.execute(
+        "UPDATE accounts SET blob_enc=?, updated_at=datetime('now') "
+        "WHERE adapter=? AND account_key=?",
+        (encrypt(secret, blob), adapter, account_key),
+    )
+    conn.commit()
+
+
+def account_keys(conn, adapter: str) -> set[str]:
+    return {r["account_key"] for r in conn.execute(
+        "SELECT account_key FROM accounts WHERE adapter=?", (adapter,))}
+
+
 def account_exists(conn, adapter: str, account_key: str) -> bool:
     """Cheap existence probe (no decrypt) — telemetry's new|returning signal,
     checked before upsert_account overwrites the row."""
@@ -933,6 +950,17 @@ def next_pending(conn, campaign_id: int, limit: int) -> list[dict]:
         "WHERE campaign_id=? AND status='pending' ORDER BY rank LIMIT ?",
         (campaign_id, limit)).fetchall()
     return [dict(r) for r in rows]
+
+
+def claim_send(conn, campaign_id: int, email: str) -> bool:
+    """Mark a pending row `sending`, right before the API call. False when it is no
+    longer pending — unsubscribed or purged since the batch was loaded: don't send."""
+    cur = conn.execute(
+        "UPDATE campaign_sends SET status='sending', last_error=NULL, "
+        "updated_at=datetime('now') WHERE campaign_id=? AND email=? AND status='pending'",
+        (campaign_id, email))
+    conn.commit()
+    return cur.rowcount == 1
 
 
 def mark_send(conn, campaign_id: int, email: str, status: str, *,

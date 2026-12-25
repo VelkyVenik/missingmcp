@@ -256,7 +256,7 @@ python scripts/status.py --detail # + per-account devices (token prefixes),
 python scripts/revoke.py --list                       # accounts + token counts
 python scripts/revoke.py --account [<adapter>:]<key>  # kill-switch: revoke ALL the
                                                       #   account's tokens (bare key = garmin)
-python scripts/revoke.py --account <key> --purge      # + delete stored account & usage
+python scripts/revoke.py --account <key> --purge      # + delete everything stored for it (GDPR)
 python scripts/revoke.py --device <hash-prefix>       # revoke ONE device (prefix from status.py)
 python scripts/usage.py                               # per-account tool usage + leaderboard
 python scripts/usage.py --account [<adapter>:]<key>   # one account's per-tool breakdown
@@ -313,7 +313,8 @@ rule: identity + metadata only — never MCP bodies, credentials, or form
 contents; the account email travels only as `distinct_id`. Everything is
 fire-and-forget: a PostHog outage never blocks a request. When off-boarding a
 user (`revoke.py --purge`), also delete the person in PostHog (People → delete)
-to complete the GDPR path.
+to complete the GDPR path. Backups and logs keep their copies until they expire;
+after restoring a backup, repeat the purges made since it was taken.
 
 **Beer supporters** — `scripts/add_beer.py` records a "buy me a beer" donation
 (`buymeacoffee.com/venik`) into a local `beers` audit table and emits a

@@ -2,6 +2,8 @@ import asyncio
 import json
 import os
 import stat
+import subprocess
+import sys
 import time
 import pytest
 from missingmcp import workers
@@ -638,6 +640,90 @@ async def test_persist_rotated_captures_worker_rotation(tmp_path, fake_worker):
     assert persisted == [("me@x.cz", '{"v": 2}')]
     await mgr.persist_rotated()
     assert persisted == [("me@x.cz", '{"v": 2}')]         # unchanged since — no re-persist
+    mgr.shutdown()
+
+
+async def test_drop_purged_kills_the_worker_and_deletes_its_directory(tmp_path):
+    # A real process that keeps recreating its token file, like a worker saving a
+    # rotation after the purge script deleted the directory.
+    script = ("import os, sys, time\n"
+              "while True:\n"
+              "    os.makedirs(sys.argv[1], exist_ok=True)\n"
+              "    open(os.path.join(sys.argv[1], 'garmin_tokens.json'), 'w').write('{}')\n"
+              "    time.sleep(0.01)\n")
+    cfg = _config(tmp_path)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), persist=lambda k, b: None)
+    for key in ("gone@x.cz", "evicted@x.cz", "kept@x.cz"):
+        mgr._materialize(key, "{}")
+    proc = subprocess.Popen([sys.executable, "-c", script, mgr._workdir("gone@x.cz")])
+    try:
+        mgr._workers["gone@x.cz"] = workers.WorkerHandle("gone@x.cz", 1, proc, 0.0, inflight=1)
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert proc.poll() is not None
+        await asyncio.sleep(0.05)
+        assert [p.name for p in (tmp_path / "users").iterdir()] == ["kept@x.cz"]
+        assert mgr.active_count() == 0
+        mgr._persisted.pop("gone@x.cz")
+        # A just-evicted worker's last write lands after the delete: next tick gets it.
+        os.makedirs(mgr._workdir("evicted@x.cz"))
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert [p.name for p in (tmp_path / "users").iterdir()] == ["kept@x.cz"]
+        await mgr.drop_purged(lambda: {"kept@x.cz"})
+        assert set(mgr._persisted) == {"kept@x.cz"}       # confirmed gone, forgotten
+    finally:
+        proc.kill()
+
+
+async def test_drop_purged_retries_a_failed_delete(tmp_path, monkeypatch):
+    cfg = _config(tmp_path)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), persist=lambda k, b: None)
+    mgr._materialize("gone@x.cz", "{}")
+
+    def broken(path):
+        raise PermissionError(path)
+    with monkeypatch.context() as m:
+        m.setattr(workers.shutil, "rmtree", broken)
+        await mgr.drop_purged(set)
+    assert (tmp_path / "users" / "gone@x.cz").exists()
+    await mgr.drop_purged(set)
+    assert not (tmp_path / "users" / "gone@x.cz").exists()
+
+
+async def test_new_sign_in_replaces_the_running_worker(tmp_path, fake_worker):
+    # The old worker used to stay, and its next rotation overwrote the new sign-in.
+    class FakeProc:
+        rc = None
+        def poll(self): return self.rc
+        def terminate(self): self.rc = 0
+        def kill(self): self.rc = -9
+        def wait(self, timeout): return self.rc
+
+    db = {"me@x.cz": '{"v": "old"}'}
+    procs = []
+    cfg = _config(tmp_path, worker_port_start=fake_worker.port, worker_port_end=fake_worker.port)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg),
+                                spawn=lambda *a: procs.append(FakeProc()) or procs[-1],
+                                persist=db.__setitem__, load=db.get)
+    await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
+    _token_file(tmp_path).write_text('{"v": "old, rotated"}')
+    await mgr.persist_rotated()
+    assert db["me@x.cz"] == '{"v": "old, rotated"}'
+    await mgr.ensure_worker("me@x.cz", '{"v": "old"}')     # caller loaded before the rotation
+    assert len(procs) == 1                                  # not a sign-in: worker reused
+
+    db["me@x.cz"] = '{"v": "new sign-in"}'
+    _token_file(tmp_path).write_text('{"v": "old, rotated again"}')
+    await mgr.persist_rotated()
+    assert db["me@x.cz"] == '{"v": "new sign-in"}'
+    mgr.request_started("me@x.cz")
+    await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
+    assert len(procs) == 1                                  # never under a live request
+    mgr.request_finished("me@x.cz")
+    # The blob may be the old one: the sign-in can land while the request waits.
+    async def admit(): return db["me@x.cz"]
+    await mgr.ensure_worker("me@x.cz", '{"v": "old, rotated"}', admit=admit)
+    assert len(procs) == 2 and procs[0].rc == -9
+    assert _token_file(tmp_path).read_text() == db["me@x.cz"] == '{"v": "new sign-in"}'
     mgr.shutdown()
 
 

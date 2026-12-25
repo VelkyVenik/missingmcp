@@ -214,7 +214,8 @@ class Mailer:
                 break                                     # rest goes next tick
             email = row["email"]
             url = unsubscribe_url(self._cfg.public_url, row["unsub_token"])
-            store.mark_send(conn, cid, email, "sending")
+            if not store.claim_send(conn, cid, email):
+                continue
             try:
                 result = send(self._cfg, email, camp["subject"], render_text(camp["body"], url),
                               list_unsubscribe_headers(url, self._cfg.mail_reply_to))

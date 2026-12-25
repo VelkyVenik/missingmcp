@@ -67,10 +67,15 @@ def build_app(config: Config) -> Starlette:
         # WorkerManager's read-back path: a worker-rotated credential file goes
         # straight back into the store (persist-before-use, worker edition).
         def persist(key, blob):
-            store.upsert_account(conn, adapter_name, key, blob, config.gateway_secret)
+            store.update_account_blob(conn, adapter_name, key, blob, config.gateway_secret)
         return persist
 
-    managers = {a.name: WorkerManager(config, a.forward, persist=_persist_blob(a.name))
+    def _load_blob(adapter_name):
+        return lambda key: store.get_account_tokens(conn, adapter_name, key,
+                                                    config.gateway_secret)
+
+    managers = {a.name: WorkerManager(config, a.forward, persist=_persist_blob(a.name),
+                                      load=_load_blob(a.name))
                 for a in adapters.values()
                 if not is_remote(a.forward) and not is_local(a.forward)}
     # 30 min CSRF TTL: people hunt for passwords / wait on MFA mails longer than
@@ -519,7 +524,8 @@ def build_app(config: Config) -> Starlette:
                     await asyncio.to_thread(sso_probe.run)
                 _flush_usage()   # buffered tool_usage counts, one commit
                 with contextlib.suppress(Exception):
-                    for manager in managers.values():
+                    for name, manager in managers.items():
+                        await manager.drop_purged(lambda name=name: store.account_keys(conn, name))
                         await manager.reap_idle()
                         await manager.persist_rotated()
                     store.cleanup_expired_codes(conn)

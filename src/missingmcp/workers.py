@@ -1,9 +1,9 @@
 from __future__ import annotations
 import asyncio
-import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -11,18 +11,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import httpx
 from .log import log, log_warn, log_error, log_exc
-
-_UNSAFE = re.compile(r"[^A-Za-z0-9_.@-]")
-
-
-def workdir_name(key: str) -> str:
-    """The account's directory name under users/ — unique per account_key, because
-    the token file in it is read back into that account's store row. A key with
-    any other character is hashed, never sanitized (a+b@x and a_b@x would share a
-    directory); the "~" can't occur in a key used verbatim."""
-    if _UNSAFE.search(key):
-        return "~" + hashlib.sha256(key.encode("utf-8")).hexdigest()
-    return key
+from .workdir import workdir_name
 
 # A freed port stays out of _alloc_port until its previous owner is observed
 # dead. Escalate to SIGKILL if SIGTERM is ignored, and hard-expire the hold so
@@ -122,12 +111,14 @@ class WorkerHandle:
 
 
 class WorkerManager:
-    def __init__(self, config, forward, spawn=None, clock=time.monotonic, persist=None):
+    def __init__(self, config, forward, spawn=None, clock=time.monotonic, persist=None,
+                 load=None):
         self._cfg = config
         self._forward = forward
         self._clock = clock
         self._spawn_fn = spawn or self._default_spawn
         self._persist = persist            # (key, blob) -> None; writes the store
+        self._load = load                  # (key) -> the store's current blob | None
         self._workers: dict[str, WorkerHandle] = {}
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._reserved: set[int] = set()   # ports being spawned but not yet registered
@@ -171,9 +162,15 @@ class WorkerManager:
                 # it: a momentarily slow /healthz on a busy worker must not kill
                 # the live stream (mirrors the inflight guard in reap_idle /
                 # _enforce_cap). Only an idle *and* unhealthy worker is replaced.
-                if healthy or h.inflight > 0:
+                # So is an idle one booted with credentials a new sign-in has replaced.
+                superseded = self._superseded(key)
+                if h.inflight > 0 or (healthy and not superseded):
                     h.last_active = self._clock()
                     return h.port
+                if superseded:
+                    # Gone before the new credentials reach the directory: a last
+                    # write of its own would pass for a rotation of them.
+                    await self._kill(h)
             if h is not None:
                 self._terminate(h)
                 self._workers.pop(key, None)
@@ -309,6 +306,32 @@ class WorkerManager:
                 if key in self._workers:
                     self._read_back_and_persist(key, "periodic")
 
+    async def drop_purged(self, account_keys) -> None:
+        """Stop the worker and delete the token directory of every account this
+        process has served that is gone from the store (`scripts/revoke.py
+        --purge`). The script can't do it alone: a live worker that rotates its
+        tokens creates the directory again. `account_keys()` -> the stored keys."""
+        for key in set(self._persisted) - account_keys():
+            async with self._locks[key]:
+                if key in account_keys():        # signed in again meanwhile
+                    continue
+                h = self._workers.pop(key, None)
+                if h is not None:
+                    # Killed, in-flight calls included: nothing may write after the delete.
+                    await self._kill(h)
+                # The key is forgotten only once a later tick finds the directory
+                # gone: that retries a failed delete and catches a last write by a
+                # just-evicted worker that was still shutting down.
+                user_dir = os.path.dirname(self._workdir(key))
+                if not os.path.exists(user_dir):
+                    self._persisted.pop(key, None)
+                    continue
+                try:
+                    shutil.rmtree(user_dir)
+                    log("worker-purged", had_worker=h is not None)
+                except OSError as e:
+                    log_exc("worker-purge-failed", e, error=type(e).__name__)
+
     async def reap_idle(self) -> None:
         now = self._clock()
         reaped = False
@@ -424,6 +447,17 @@ class WorkerManager:
         self._persisted[key] = blob        # the file now mirrors the store
         return workdir
 
+    def _superseded(self, key: str) -> bool:
+        """Did a sign-in replace the credentials the account's worker runs on? Asks
+        the store: the caller's blob may predate a read-back or the sign-in."""
+        return self._load is not None and self._load(key) != self._persisted.get(key)
+
+    async def _kill(self, h: WorkerHandle) -> None:
+        """End the process and wait for it: nothing it writes may land later."""
+        h.process.kill()
+        self._cooling[h.port] = (h.process, self._clock())
+        await asyncio.to_thread(h.process.wait, 5)
+
     def _read_back_and_persist(self, key: str, trigger: str) -> str | None:
         """Persist the worker-rewritten token file to the store when it differs
         from the last store state this process knows (the WHOOP persist-before-use
@@ -448,6 +482,8 @@ class WorkerManager:
         if content is None or content == last:
             return None
         try:
+            if self._load is not None and self._load(key) != last:
+                return None        # a newer sign-in (or a purge) wins over the old worker
             self._persist(key, content)
         except Exception as e:  # noqa: BLE001 - store hiccup: keep the baseline, retry next tick
             log_exc("worker-tokens-persist-failed", e, account=key,

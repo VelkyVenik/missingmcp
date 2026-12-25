@@ -8,11 +8,13 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import sqlite3
+import subprocess
 import sys
 
 import pytest
 
 from missingmcp import store
+from missingmcp.workdir import workdir_name
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "scripts"
 SECRET = "s" * 32
@@ -23,6 +25,12 @@ def load_script(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+@pytest.fixture(autouse=True)
+def _no_data_dir(monkeypatch):
+    for var in ("DATA_DIR", "DB_PATH"):             # never the developer's own
+        monkeypatch.delenv(var, raising=False)
 
 
 def run_script(name: str, argv: list[str], capsys, monkeypatch) -> str:
@@ -142,6 +150,137 @@ def test_revoke_purge_removes_account_and_usage(seeded_db, capsys, monkeypatch):
     assert conn.execute("SELECT DISTINCT adapter FROM tool_usage").fetchall() == [("rohlik",)]
     assert conn.execute("SELECT DISTINCT adapter FROM daily_activity").fetchall() == [("rohlik",)]
     conn.close()
+
+
+def _seed_email_rows(conn, email):
+    store.add_subscriber(conn, email)
+    store.add_suggestion(conn, email, "Strava please", wants_updates=False)
+    conn.execute("INSERT INTO campaign_sends (campaign_id, email, rank, unsub_token) "
+                 "VALUES (1, ?, 0, ?)", (email, "t-" + email))
+    conn.execute("INSERT INTO unsubscribes (email, source) VALUES (?, 'link')", (email,))
+    conn.execute("INSERT INTO beers (email, beers) VALUES (?, 2)", (email,))
+    conn.commit()
+
+
+def _rows_with(conn, email):
+    """{table: rows} for every table that mentions the email in any column."""
+    found = {}
+    for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        n = sum(email in map(str, row) for row in conn.execute(f"SELECT * FROM {table}"))
+        if n:
+            found[table] = n
+    return found
+
+
+def test_purge_leaves_nothing_of_the_account(tmp_path, capsys, monkeypatch):
+    path = str(tmp_path / "gateway.db")
+    conn = store.init_db(path)
+    gone, other = "bob+run@example.com", "bob_run@example.com"
+    for email in (gone, other):
+        store.upsert_account(conn, "garmin", email, "{}", SECRET)
+        store.create_access_token(conn, "h-" + email, "garmin", email, "client-1")
+        store.create_code(conn, "c-" + email, "client-1", "https://x", "ch", "S256", "garmin", email)
+        store.record_usage(conn, "garmin", email, "get_activities")
+        _seed_email_rows(conn, email)
+        d = tmp_path / "users" / workdir_name(email) / "tokens"
+        d.mkdir(parents=True)
+        (d / "garmin_tokens.json").write_text("{}")
+    before = _rows_with(conn, other)
+    assert len(before) == 10 and _rows_with(conn, gone) == before   # the seed covers every table
+
+    run_script("revoke", ["--db", path, "--account", gone, "--purge"], capsys, monkeypatch)
+
+    assert _rows_with(conn, gone) == {}
+    assert conn.execute("SELECT SUM(beers) FROM beers").fetchone()[0] == 4   # donation kept
+    assert _rows_with(conn, other) == before
+    assert [p.name for p in (tmp_path / "users").iterdir()] == [workdir_name(other)]
+    conn.close()
+
+
+def test_purge_keeps_mailing_rows_while_another_connector_uses_the_email(
+        seeded_db, capsys, monkeypatch):
+    # Dropping the unsubscribe here would start mailing a user who opted out.
+    conn = store.init_db(seeded_db)
+    _seed_email_rows(conn, "alice@example.com")
+    out = run_script("revoke", ["--db", seeded_db, "--account", "alice@example.com", "--purge"],
+                     capsys, monkeypatch)
+    assert "rohlik" in out
+    left = _rows_with(conn, "alice@example.com")
+    assert left["unsubscribes"] == left["subscribers"] == left["campaign_sends"] == 1
+    conn.close()
+
+
+def test_purge_finds_token_files_in_data_dir_when_the_db_is_elsewhere(
+        seeded_db, tmp_path, capsys, monkeypatch):
+    d = tmp_path / "data" / "users" / "alice@example.com"
+    d.mkdir(parents=True)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    run_script("revoke", ["--db", seeded_db, "--account", "alice@example.com", "--purge"],
+               capsys, monkeypatch)
+    assert not d.exists()
+
+
+@pytest.mark.parametrize("other", [None, "bob_run@example.com", "bob!run@example.com"])
+def test_purge_removes_a_legacy_directory_only_when_no_account_owns_it(
+        other, seeded_db, tmp_path, capsys, monkeypatch):
+    conn = store.init_db(seeded_db)
+    store.upsert_account(conn, "garmin", "bob+run@example.com", "{}", SECRET)
+    if other:
+        store.upsert_account(conn, "garmin", other, "{}", SECRET)
+    conn.close()
+    d = tmp_path / "users" / "bob_run@example.com"
+    d.mkdir(parents=True)
+    out = run_script("revoke", ["--db", seeded_db, "--account", "bob+run@example.com", "--purge"],
+                     capsys, monkeypatch)
+    assert d.exists() == ("check by hand" in out) == bool(other)
+
+
+def test_purge_keeps_a_recent_mail_in_the_quota_without_the_email(
+        tmp_path, capsys, monkeypatch):
+    path = str(tmp_path / "gateway.db")
+    conn = store.init_db(path)
+    cid = store.create_campaign(conn, "c1", "S", "B", "all", ["bob@example.com"])
+    store.mark_send(conn, cid, "bob@example.com", "unknown", message_id="<bob@example.com>")
+    run_script("revoke", ["--db", path, "--account", "bob@example.com", "--purge"],
+               capsys, monkeypatch)
+    assert _rows_with(conn, "bob@example.com") == {}
+    assert "bob@" not in str([tuple(r) for r in conn.execute("SELECT * FROM campaign_sends")])
+    assert store.sent_since(conn, "2000-01-01") == 1
+    assert store.requeue(conn, cid, "unknown") == 0        # never mailed again
+    assert store.campaign_counts(conn, cid)["sent"] == 0   # and not a success either
+    conn.close()
+
+
+def test_purge_uses_the_gateways_default_data_dir_with_db_path(
+        seeded_db, capsys, monkeypatch):
+    # DB_PATH set, DATA_DIR not: the gateway keeps users/ in /data, not by the DB.
+    mod = load_script("revoke")
+    seen = []
+    monkeypatch.setattr(mod, "purge_worker_dirs", lambda conn, d, key: seen.append(d) or "")
+    monkeypatch.setenv("DB_PATH", seeded_db)
+    monkeypatch.setattr(sys, "argv", ["revoke.py", "--account", "alice@example.com", "--purge"])
+    mod.main()
+    assert seen == ["/data"]
+
+
+def test_purge_runs_on_plain_python(seeded_db, tmp_path):
+    # -S: no site-packages, like an operator's bare python3.
+    d = tmp_path / "users" / "alice@example.com"
+    d.mkdir(parents=True)
+    r = subprocess.run([sys.executable, "-S", str(SCRIPTS / "revoke.py"), "--db", seeded_db,
+                        "--account", "alice@example.com", "--purge"],
+                       capture_output=True, text=True, env={})
+    assert r.returncode == 0, r.stderr
+    assert not d.exists()
+
+
+@pytest.mark.parametrize("key", ["", ".", ".."])
+def test_purge_never_removes_the_users_directory(key, seeded_db, tmp_path, capsys, monkeypatch):
+    keep = tmp_path / "users" / "someone@example.com"
+    keep.mkdir(parents=True)
+    run_script("revoke", ["--db", seeded_db, "--account", key or "garmin:", "--purge"],
+               capsys, monkeypatch)
+    assert keep.is_dir() and pathlib.Path(seeded_db).exists()
 
 
 def test_revoke_device_accepts_pasted_prefix_with_ellipsis(seeded_db, capsys, monkeypatch):
