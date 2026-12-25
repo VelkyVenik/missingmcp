@@ -591,3 +591,14 @@ def test_refresh_never_resurrects_a_grant_revoked_mid_rotation(tmp_path):
     assert store.rotate_refresh_token(conn, "rt", "c1", "new", "rt2", 60, 60) \
         == "refresh_not_found_or_expired"
     assert conn.execute("SELECT COUNT(*) FROM access_tokens").fetchone()[0] == 0
+
+
+def test_update_account_blob_never_revives_a_purged_account(tmp_path):
+    conn = store.init_db(str(tmp_path / "g.db"))
+    secret = "s" * 32
+    store.upsert_account(conn, "garmin", "a@x.cz", "old", secret)
+    store.update_account_blob(conn, "garmin", "a@x.cz", "new", secret)
+    assert store.get_account_tokens(conn, "garmin", "a@x.cz", secret) == "new"
+    store.delete_account(conn, "garmin", "a@x.cz")
+    store.update_account_blob(conn, "garmin", "a@x.cz", "late rotation", secret)
+    assert not store.account_exists(conn, "garmin", "a@x.cz")

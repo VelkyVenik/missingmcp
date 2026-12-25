@@ -5,13 +5,17 @@ Usage:
   python scripts/revoke.py --list                      # accounts + token counts
   python scripts/revoke.py --account me@x.cz           # ALL garmin tokens for an account
   python scripts/revoke.py --account rohlik:me@x.cz    # adapter-scoped
-  python scripts/revoke.py --account me@x.cz --purge   # + delete stored account & usage
+  python scripts/revoke.py --account me@x.cz --purge   # + delete everything stored for it
   python scripts/revoke.py --device ab12cd34           # one device, by token-hash prefix
                                                        #   (prefixes shown by status.py)
 
 Revoking tokens only logs devices out; the account's stored service tokens are
 left intact, so the user simply re-authenticates in Claude. --purge also deletes
-the encrypted account row and its usage metrics (full off-boarding). The running
+everything stored for the account (a GDPR deletion): the encrypted account row,
+pending sign-in codes, usage metrics and the worker's token directory. Data tied
+to the email alone (newsletter signup, suggestions, mail campaign rows, donor
+email) goes too, unless the email still has an account on another connector.
+Backups and logs keep their copies until they expire. The running
 gateway re-checks the DB on every request, so revocation takes effect immediately.
 
 DB path resolves like status.py: $DB_PATH, $DATA_DIR/gateway.db, /data, ./.localdata.
@@ -22,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import urllib.request
@@ -67,11 +72,34 @@ def parse_account(value: str) -> tuple[str, str]:
     return adapter.strip().lower(), key.strip().lower()
 
 
+def purge_worker_dir(data_dir: str, key: str) -> bool:
+    """Remove the plaintext token files the garmin worker used. True if there were any."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+    from missingmcp.workdir import workdir_name
+    users = os.path.join(data_dir, "users")
+    path = os.path.join(users, workdir_name(key))
+    # Never users/ itself or anything outside it, whatever was typed as the key.
+    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(users) or not os.path.isdir(path):
+        return False
+    shutil.rmtree(path)
+    return True
+
+
+def purge_email(conn, email: str) -> int:
+    """Delete the rows keyed by email alone. Donations stay for the books, without
+    the email. Returns the number of rows touched."""
+    n = 0
+    for table in ("subscribers", "suggestions", "campaign_sends", "unsubscribes"):
+        n += conn.execute(f"DELETE FROM {table} WHERE lower(email)=?", (email,)).rowcount
+    n += conn.execute("UPDATE beers SET email=NULL WHERE lower(email)=?", (email,)).rowcount
+    return n
+
+
 def main():
     p = argparse.ArgumentParser(description="Revoke gateway access tokens.")
     p.add_argument("--db", default=None, help="SQLite DB path (default: auto-resolve)")
     p.add_argument("--purge", action="store_true",
-                   help="with --account: also delete the stored account row + usage metrics")
+                   help="with --account: also delete everything stored for the account")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--list", action="store_true", help="list accounts and token counts")
     g.add_argument("--account", metavar="[ADAPTER:]KEY",
@@ -137,13 +165,27 @@ def main():
                      (adapter, key))
         conn.execute("DELETE FROM daily_activity WHERE adapter=? AND account_key=?",
                      (adapter, key))
+        conn.execute("DELETE FROM oauth_codes WHERE adapter=? AND account_key=?",
+                     (adapter, key))
         purged = conn.execute(
             "DELETE FROM accounts WHERE adapter=? AND account_key=?", (adapter, key))
         msg += (" Purged the stored account + usage." if purged.rowcount
                 else " No stored account row to purge.")
+        others = [r["adapter"] for r in conn.execute(
+            "SELECT adapter FROM accounts WHERE account_key=? ORDER BY adapter", (key,))]
+        if others:   # the unsubscribe must keep protecting an address still in use
+            msg += (f" Kept the mailing records: the email still has an account on "
+                    f"{', '.join(others)}.")
+        else:
+            msg += f" Purged {purge_email(conn, key)} mailing/donation record(s)."
     else:
         msg += " They must reconnect in Claude."
     conn.commit()
+    if args.purge and adapter == "garmin":   # the only worker-based adapter
+        # Like the gateway: users/ lives in DATA_DIR even when the DB doesn't.
+        data_dir = os.environ.get("DATA_DIR") or os.path.dirname(db_path)
+        msg += (" Removed the worker's token directory." if purge_worker_dir(data_dir, key)
+                else " No worker token directory.")
     posthog_event("account_revoked", key, {"adapter": adapter, "purged": bool(args.purge)})
     print(msg)
     if args.purge:

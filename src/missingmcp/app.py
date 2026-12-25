@@ -67,7 +67,7 @@ def build_app(config: Config) -> Starlette:
         # WorkerManager's read-back path: a worker-rotated credential file goes
         # straight back into the store (persist-before-use, worker edition).
         def persist(key, blob):
-            store.upsert_account(conn, adapter_name, key, blob, config.gateway_secret)
+            store.update_account_blob(conn, adapter_name, key, blob, config.gateway_secret)
         return persist
 
     managers = {a.name: WorkerManager(config, a.forward, persist=_persist_blob(a.name))

@@ -272,6 +272,18 @@ def upsert_account(conn, adapter: str, account_key: str, blob: str, secret: str)
     conn.commit()
 
 
+def update_account_blob(conn, adapter: str, account_key: str, blob: str, secret: str) -> None:
+    """Replace the blob of an account that still exists. For a worker's token
+    read-back: the worker can outlive a purge (`scripts/revoke.py --purge`), and
+    an upsert would bring the deleted account back."""
+    conn.execute(
+        "UPDATE accounts SET blob_enc=?, updated_at=datetime('now') "
+        "WHERE adapter=? AND account_key=?",
+        (encrypt(secret, blob), adapter, account_key),
+    )
+    conn.commit()
+
+
 def account_exists(conn, adapter: str, account_key: str) -> bool:
     """Cheap existence probe (no decrypt) — telemetry's new|returning signal,
     checked before upsert_account overwrites the row."""
