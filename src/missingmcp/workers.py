@@ -163,9 +163,14 @@ class WorkerManager:
                 # the live stream (mirrors the inflight guard in reap_idle /
                 # _enforce_cap). Only an idle *and* unhealthy worker is replaced.
                 # So is an idle one booted with credentials a new sign-in has replaced.
-                if h.inflight > 0 or (healthy and not self._superseded(key, blob)):
+                superseded = self._superseded(key)
+                if h.inflight > 0 or (healthy and not superseded):
                     h.last_active = self._clock()
                     return h.port
+                if superseded:
+                    # Gone before the new credentials reach the directory: a last
+                    # write of its own would pass for a rotation of them.
+                    await self._kill(h)
             if h is not None:
                 self._terminate(h)
                 self._workers.pop(key, None)
@@ -313,9 +318,7 @@ class WorkerManager:
                 h = self._workers.pop(key, None)
                 if h is not None:
                     # Killed, in-flight calls included: nothing may write after the delete.
-                    h.process.kill()
-                    self._cooling[h.port] = (h.process, self._clock())
-                    await asyncio.to_thread(h.process.wait, 5)
+                    await self._kill(h)
                 # The key is forgotten only once a later tick finds the directory
                 # gone: that retries a failed delete and catches a last write by a
                 # just-evicted worker that was still shutting down.
@@ -444,12 +447,16 @@ class WorkerManager:
         self._persisted[key] = blob        # the file now mirrors the store
         return workdir
 
-    def _superseded(self, key: str, blob: str) -> bool:
-        """Did a sign-in replace the credentials the account's worker runs on? The
-        caller's `blob` may just predate a read-back, so a difference is confirmed
-        against the store."""
-        return (self._load is not None and blob != self._persisted.get(key)
-                and self._load(key) != self._persisted.get(key))
+    def _superseded(self, key: str) -> bool:
+        """Did a sign-in replace the credentials the account's worker runs on? Asks
+        the store: the caller's blob may predate a read-back or the sign-in."""
+        return self._load is not None and self._load(key) != self._persisted.get(key)
+
+    async def _kill(self, h: WorkerHandle) -> None:
+        """End the process and wait for it: nothing it writes may land later."""
+        h.process.kill()
+        self._cooling[h.port] = (h.process, self._clock())
+        await asyncio.to_thread(h.process.wait, 5)
 
     def _read_back_and_persist(self, key: str, trigger: str) -> str | None:
         """Persist the worker-rewritten token file to the store when it differs

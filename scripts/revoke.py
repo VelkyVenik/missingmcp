@@ -108,8 +108,10 @@ def purge_email(conn, email: str) -> int:
             "SELECT rowid FROM campaign_sends WHERE lower(email)=? "
             "AND sent_at >= datetime('now', '-25 hours')", (email,)).fetchall():
         anon = "purged-" + secrets.token_hex(8)
-        # 'sent' so that no requeue can ever pick the row up.
-        n += conn.execute("UPDATE campaign_sends SET email=?, unsub_token=?, status='sent', "
+        # Delivery outcomes stay; an open one ('unknown') must never be requeued.
+        n += conn.execute("UPDATE campaign_sends SET email=?, unsub_token=?, "
+                          "status=CASE WHEN status IN ('sent','bounced') THEN status "
+                          "ELSE 'unsubscribed' END, "
                           "message_id=NULL, last_error=NULL WHERE rowid=?",
                           (anon, anon, row["rowid"])).rowcount
     for table in ("subscribers", "suggestions", "campaign_sends", "unsubscribes"):

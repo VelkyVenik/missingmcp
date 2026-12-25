@@ -695,6 +695,8 @@ async def test_new_sign_in_replaces_the_running_worker(tmp_path, fake_worker):
         rc = None
         def poll(self): return self.rc
         def terminate(self): self.rc = 0
+        def kill(self): self.rc = -9
+        def wait(self, timeout): return self.rc
 
     db = {"me@x.cz": '{"v": "old"}'}
     procs = []
@@ -717,8 +719,10 @@ async def test_new_sign_in_replaces_the_running_worker(tmp_path, fake_worker):
     await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
     assert len(procs) == 1                                  # never under a live request
     mgr.request_finished("me@x.cz")
-    await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
-    assert len(procs) == 2 and procs[0].rc == 0
+    # The blob may be the old one: the sign-in can land while the request waits.
+    async def admit(): return db["me@x.cz"]
+    await mgr.ensure_worker("me@x.cz", '{"v": "old, rotated"}', admit=admit)
+    assert len(procs) == 2 and procs[0].rc == -9
     assert _token_file(tmp_path).read_text() == db["me@x.cz"] == '{"v": "new sign-in"}'
     mgr.shutdown()
 

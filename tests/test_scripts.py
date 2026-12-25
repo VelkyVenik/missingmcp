@@ -247,6 +247,7 @@ def test_purge_keeps_a_recent_mail_in_the_quota_without_the_email(
     assert "bob@" not in str([tuple(r) for r in conn.execute("SELECT * FROM campaign_sends")])
     assert store.sent_since(conn, "2000-01-01") == 1
     assert store.requeue(conn, cid, "unknown") == 0        # never mailed again
+    assert store.campaign_counts(conn, cid)["sent"] == 0   # and not a success either
     conn.close()
 
 
