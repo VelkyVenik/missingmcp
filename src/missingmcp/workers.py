@@ -111,12 +111,14 @@ class WorkerHandle:
 
 
 class WorkerManager:
-    def __init__(self, config, forward, spawn=None, clock=time.monotonic, persist=None):
+    def __init__(self, config, forward, spawn=None, clock=time.monotonic, persist=None,
+                 load=None):
         self._cfg = config
         self._forward = forward
         self._clock = clock
         self._spawn_fn = spawn or self._default_spawn
         self._persist = persist            # (key, blob) -> None; writes the store
+        self._load = load                  # (key) -> the store's current blob | None
         self._workers: dict[str, WorkerHandle] = {}
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._reserved: set[int] = set()   # ports being spawned but not yet registered
@@ -160,7 +162,8 @@ class WorkerManager:
                 # it: a momentarily slow /healthz on a busy worker must not kill
                 # the live stream (mirrors the inflight guard in reap_idle /
                 # _enforce_cap). Only an idle *and* unhealthy worker is replaced.
-                if healthy or h.inflight > 0:
+                # So is an idle one booted with credentials a new sign-in has replaced.
+                if h.inflight > 0 or (healthy and not self._superseded(key, blob)):
                     h.last_active = self._clock()
                     return h.port
             if h is not None:
@@ -441,6 +444,13 @@ class WorkerManager:
         self._persisted[key] = blob        # the file now mirrors the store
         return workdir
 
+    def _superseded(self, key: str, blob: str) -> bool:
+        """Did a sign-in replace the credentials the account's worker runs on? The
+        caller's `blob` may just predate a read-back, so a difference is confirmed
+        against the store."""
+        return (self._load is not None and blob != self._persisted.get(key)
+                and self._load(key) != self._persisted.get(key))
+
     def _read_back_and_persist(self, key: str, trigger: str) -> str | None:
         """Persist the worker-rewritten token file to the store when it differs
         from the last store state this process knows (the WHOOP persist-before-use
@@ -465,6 +475,8 @@ class WorkerManager:
         if content is None or content == last:
             return None
         try:
+            if self._load is not None and self._load(key) != last:
+                return None        # a newer sign-in (or a purge) wins over the old worker
             self._persist(key, content)
         except Exception as e:  # noqa: BLE001 - store hiccup: keep the baseline, retry next tick
             log_exc("worker-tokens-persist-failed", e, account=key,

@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import shutil
 import sqlite3
 import sys
@@ -72,18 +73,22 @@ def parse_account(value: str) -> tuple[str, str]:
     return adapter.strip().lower(), key.strip().lower()
 
 
-def purge_worker_dirs(conn, data_dir: str, key: str) -> int:
+def purge_worker_dirs(conn, data_dir: str, key: str) -> str:
     """Remove the plaintext token files the garmin worker used, including a
-    directory left under the pre-2026-12-25 name. Returns how many were removed."""
+    directory left under the pre-2026-12-25 name. Returns what was done."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
     from missingmcp.workdir import legacy_workdir_name, workdir_name
     names = {workdir_name(key)}
     legacy = legacy_workdir_name(key)
-    # a+b@x used to live in a_b@x — which is a_b@x's own directory if that account exists.
-    if not conn.execute("SELECT 1 FROM accounts WHERE adapter='garmin' AND account_key=?",
-                        (legacy,)).fetchone():
-        names.add(legacy)
     users = os.path.join(data_dir, "users")
+    note = ""
+    # a+b@x used to live in a_b@x, together with a!b@x and a_b@x itself: while any
+    # of those has an account, the files there may be theirs.
+    if not any(legacy_workdir_name(r["account_key"]) == legacy for r in conn.execute(
+            "SELECT account_key FROM accounts WHERE adapter='garmin'")):
+        names.add(legacy)
+    elif legacy not in names and os.path.isdir(os.path.join(users, legacy)):
+        note = f" Kept users/{legacy}: another account may own it, check by hand."
     removed = 0
     for name in names:
         path = os.path.join(users, name)
@@ -91,13 +96,22 @@ def purge_worker_dirs(conn, data_dir: str, key: str) -> int:
         if os.path.dirname(os.path.realpath(path)) == os.path.realpath(users) and os.path.isdir(path):
             shutil.rmtree(path)
             removed += 1
-    return removed
+    return f" Removed {removed} worker token directory(ies).{note}"
 
 
 def purge_email(conn, email: str) -> int:
     """Delete the rows keyed by email alone. Donations stay for the books, without
-    the email. Returns the number of rows touched."""
+    the email, and so do mails sent in the last day: they still count toward the
+    provider's rolling quota. Returns the number of rows touched."""
     n = 0
+    for row in conn.execute(
+            "SELECT rowid FROM campaign_sends WHERE lower(email)=? "
+            "AND sent_at >= datetime('now', '-25 hours')", (email,)).fetchall():
+        anon = "purged-" + secrets.token_hex(8)
+        # 'sent' so that no requeue can ever pick the row up.
+        n += conn.execute("UPDATE campaign_sends SET email=?, unsub_token=?, status='sent', "
+                          "message_id=NULL, last_error=NULL WHERE rowid=?",
+                          (anon, anon, row["rowid"])).rowcount
     for table in ("subscribers", "suggestions", "campaign_sends", "unsubscribes"):
         n += conn.execute(f"DELETE FROM {table} WHERE lower(email)=?", (email,)).rowcount
     n += conn.execute("UPDATE beers SET email=NULL WHERE lower(email)=?", (email,)).rowcount
@@ -194,7 +208,7 @@ def main():
         # Like the gateway: users/ lives in DATA_DIR even when the DB doesn't.
         data_dir = os.environ.get("DATA_DIR") or (
             "/data" if os.environ.get("DB_PATH") and not args.db else os.path.dirname(db_path))
-        msg += f" Removed {purge_worker_dirs(conn, data_dir, key)} worker token directory(ies)."
+        msg += purge_worker_dirs(conn, data_dir, key)
     posthog_event("account_revoked", key, {"adapter": adapter, "purged": bool(args.purge)})
     print(msg)
     if args.purge:

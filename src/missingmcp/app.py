@@ -70,7 +70,12 @@ def build_app(config: Config) -> Starlette:
             store.update_account_blob(conn, adapter_name, key, blob, config.gateway_secret)
         return persist
 
-    managers = {a.name: WorkerManager(config, a.forward, persist=_persist_blob(a.name))
+    def _load_blob(adapter_name):
+        return lambda key: store.get_account_tokens(conn, adapter_name, key,
+                                                    config.gateway_secret)
+
+    managers = {a.name: WorkerManager(config, a.forward, persist=_persist_blob(a.name),
+                                      load=_load_blob(a.name))
                 for a in adapters.values()
                 if not is_remote(a.forward) and not is_local(a.forward)}
     # 30 min CSRF TTL: people hunt for passwords / wait on MFA mails longer than

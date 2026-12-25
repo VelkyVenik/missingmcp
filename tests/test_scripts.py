@@ -220,19 +220,34 @@ def test_purge_finds_token_files_in_data_dir_when_the_db_is_elsewhere(
     assert not d.exists()
 
 
-@pytest.mark.parametrize("other_exists", [False, True])
+@pytest.mark.parametrize("other", [None, "bob_run@example.com", "bob!run@example.com"])
 def test_purge_removes_a_legacy_directory_only_when_no_account_owns_it(
-        other_exists, seeded_db, tmp_path, capsys, monkeypatch):
+        other, seeded_db, tmp_path, capsys, monkeypatch):
     conn = store.init_db(seeded_db)
     store.upsert_account(conn, "garmin", "bob+run@example.com", "{}", SECRET)
-    if other_exists:
-        store.upsert_account(conn, "garmin", "bob_run@example.com", "{}", SECRET)
+    if other:
+        store.upsert_account(conn, "garmin", other, "{}", SECRET)
     conn.close()
     d = tmp_path / "users" / "bob_run@example.com"
     d.mkdir(parents=True)
-    run_script("revoke", ["--db", seeded_db, "--account", "bob+run@example.com", "--purge"],
+    out = run_script("revoke", ["--db", seeded_db, "--account", "bob+run@example.com", "--purge"],
+                     capsys, monkeypatch)
+    assert d.exists() == ("check by hand" in out) == bool(other)
+
+
+def test_purge_keeps_a_recent_mail_in_the_quota_without_the_email(
+        tmp_path, capsys, monkeypatch):
+    path = str(tmp_path / "gateway.db")
+    conn = store.init_db(path)
+    cid = store.create_campaign(conn, "c1", "S", "B", "all", ["bob@example.com"])
+    store.mark_send(conn, cid, "bob@example.com", "unknown", message_id="<bob@example.com>")
+    run_script("revoke", ["--db", path, "--account", "bob@example.com", "--purge"],
                capsys, monkeypatch)
-    assert d.exists() == other_exists
+    assert _rows_with(conn, "bob@example.com") == {}
+    assert "bob@" not in str([tuple(r) for r in conn.execute("SELECT * FROM campaign_sends")])
+    assert store.sent_since(conn, "2000-01-01") == 1
+    assert store.requeue(conn, cid, "unknown") == 0        # never mailed again
+    conn.close()
 
 
 def test_purge_uses_the_gateways_default_data_dir_with_db_path(
@@ -240,7 +255,7 @@ def test_purge_uses_the_gateways_default_data_dir_with_db_path(
     # DB_PATH set, DATA_DIR not: the gateway keeps users/ in /data, not by the DB.
     mod = load_script("revoke")
     seen = []
-    monkeypatch.setattr(mod, "purge_worker_dirs", lambda conn, d, key: seen.append(d) or 0)
+    monkeypatch.setattr(mod, "purge_worker_dirs", lambda conn, d, key: seen.append(d) or "")
     monkeypatch.setenv("DB_PATH", seeded_db)
     monkeypatch.setattr(sys, "argv", ["revoke.py", "--account", "alice@example.com", "--purge"])
     mod.main()

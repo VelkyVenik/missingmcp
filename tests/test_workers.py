@@ -689,6 +689,40 @@ async def test_drop_purged_retries_a_failed_delete(tmp_path, monkeypatch):
     assert not (tmp_path / "users" / "gone@x.cz").exists()
 
 
+async def test_new_sign_in_replaces_the_running_worker(tmp_path, fake_worker):
+    # The old worker used to stay, and its next rotation overwrote the new sign-in.
+    class FakeProc:
+        rc = None
+        def poll(self): return self.rc
+        def terminate(self): self.rc = 0
+
+    db = {"me@x.cz": '{"v": "old"}'}
+    procs = []
+    cfg = _config(tmp_path, worker_port_start=fake_worker.port, worker_port_end=fake_worker.port)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg),
+                                spawn=lambda *a: procs.append(FakeProc()) or procs[-1],
+                                persist=db.__setitem__, load=db.get)
+    await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
+    _token_file(tmp_path).write_text('{"v": "old, rotated"}')
+    await mgr.persist_rotated()
+    assert db["me@x.cz"] == '{"v": "old, rotated"}'
+    await mgr.ensure_worker("me@x.cz", '{"v": "old"}')     # caller loaded before the rotation
+    assert len(procs) == 1                                  # not a sign-in: worker reused
+
+    db["me@x.cz"] = '{"v": "new sign-in"}'
+    _token_file(tmp_path).write_text('{"v": "old, rotated again"}')
+    await mgr.persist_rotated()
+    assert db["me@x.cz"] == '{"v": "new sign-in"}'
+    mgr.request_started("me@x.cz")
+    await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
+    assert len(procs) == 1                                  # never under a live request
+    mgr.request_finished("me@x.cz")
+    await mgr.ensure_worker("me@x.cz", db["me@x.cz"])
+    assert len(procs) == 2 and procs[0].rc == 0
+    assert _token_file(tmp_path).read_text() == db["me@x.cz"] == '{"v": "new sign-in"}'
+    mgr.shutdown()
+
+
 async def test_persist_rotated_skips_torn_file_until_it_parses(tmp_path, fake_worker):
     # garth may not write atomically; a half-written file must never reach the
     # store. The next tick picks the rotation up once the file parses again.
