@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import stat
 import time
@@ -596,6 +597,24 @@ async def test_materialize_tokens_sets_secure_perms(tmp_path):
 
 def _token_file(tmp_path, key="me@x.cz"):
     return tmp_path / "users" / key / "tokens" / "garmin_tokens.json"
+
+
+def test_similar_emails_never_share_a_token_file(tmp_path):
+    # a+b@x and a_b@x used to map to one directory: the read-back then stored one
+    # account's Garmin tokens in the other account's row.
+    persisted = []
+    cfg = _config(tmp_path)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=lambda *a: None,
+                                persist=lambda k, b: persisted.append((k, b)))
+    keys = ["a_b@x.cz", "a+b@x.cz", "a!b@x.cz"]
+    for k in keys:
+        mgr._materialize(k, json.dumps({"owner": k}))
+    for k in keys:
+        assert mgr._read_back_and_persist(k, "periodic") is None
+    assert persisted == []
+    assert len({workers.workdir_name(k) for k in keys}) == 3
+    # An ordinary email keeps its directory, so a deploy orphans no token files.
+    assert workers.workdir_name("me.too-1@x.cz") == "me.too-1@x.cz"
 
 
 async def test_persist_rotated_captures_worker_rotation(tmp_path, fake_worker):

@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 # Make `missingmcp` importable from a checkout (src/ layout), not only installed.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from missingmcp import store                     # noqa: E402
-from missingmcp.workers import _SAFE             # noqa: E402 - the one owner of key->dirname
+from missingmcp.workers import workdir_name      # noqa: E402 - the one owner of key->dirname
 
 
 def resolve_db() -> str:
@@ -58,7 +58,7 @@ def _updated_at_epoch(s: str) -> float:
 
 def classify(data_dir: str, key: str, blob: str, updated_at: str) -> str:
     """One account's verdict: no-file | torn | in-sync | db-newer | drifted."""
-    path = os.path.join(data_dir, "users", _SAFE.sub("_", key),
+    path = os.path.join(data_dir, "users", workdir_name(key),
                         "tokens", "garmin_tokens.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -77,7 +77,7 @@ def classify(data_dir: str, key: str, blob: str, updated_at: str) -> str:
 
 
 def read_file(data_dir: str, key: str) -> str:
-    path = os.path.join(data_dir, "users", _SAFE.sub("_", key),
+    path = os.path.join(data_dir, "users", workdir_name(key),
                         "tokens", "garmin_tokens.json")
     with open(path, encoding="utf-8") as f:
         return f.read()
