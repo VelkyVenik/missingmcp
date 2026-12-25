@@ -22,10 +22,15 @@ class WhoopAuthError(Exception):
     as a re-auth 401 with the RFC 9728 challenge."""
 
 
+# After an invalid_grant, how long to give another process (scripts/revoke.py vs
+# the gateway) that rotated the same refresh token to store the new pair.
+ROTATION_SETTLE_S = 1.0
+
+
 class WhoopGrantRevoked(WhoopAuthError):
-    """The refresh answered invalid_grant: the member's grant is gone at WHOOP
-    (they disconnected the app, or the rotation was lost for good). The stored
-    blob has already been purged by ensure_fresh."""
+    """The refresh answered invalid_grant: the stored tokens are dead for good. The
+    member disconnected the app, or a rotation was lost — WHOOP doesn't say which,
+    so this is no proof that their member slot is free."""
 
 
 class WhoopRevokeFailed(Exception):
@@ -124,29 +129,30 @@ class WhoopApi:
         frees their slot under the app tier's member cap — deleting only our
         account row leaves it occupied. Refreshes first if needed (persisted,
         like every refresh) and retries once on a 401. Returns the 2xx status.
-        Raises WhoopGrantRevoked when the grant is already gone, WhoopAuthError
-        when the tokens can't be made valid, WhoopRevokeFailed otherwise."""
-        blob = await self.ensure_fresh(conn, account_key, blob)
-        status = await self._delete_access(blob)
-        if status == 401:
-            blob = await self.ensure_fresh(conn, account_key, blob, force=True)
+        Raises WhoopAuthError when the tokens can't be made valid, else
+        WhoopRevokeFailed; the account row stays either way."""
+        try:
+            blob = await self.ensure_fresh(conn, account_key, blob, keep_account=True)
             status = await self._delete_access(blob)
+            if status == 401:
+                blob = await self.ensure_fresh(conn, account_key, blob, force=True,
+                                               keep_account=True)
+                status = await self._delete_access(blob)
+        except httpx.HTTPError as e:
+            raise WhoopRevokeFailed(f"WHOOP unreachable: {type(e).__name__}") from e
         if status not in (200, 204):
             raise WhoopRevokeFailed(f"WHOOP answered HTTP {status}")
         log("whoop-access-revoked", account=account_key)
         return status
 
     async def _delete_access(self, blob: dict) -> int:
-        try:
-            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S) as client:
-                r = await client.delete(self._data_url("/v2/user/access"),
-                                        headers={"Authorization": f"Bearer {blob['access_token']}"})
-        except httpx.HTTPError as e:
-            raise WhoopRevokeFailed(f"WHOOP unreachable: {type(e).__name__}") from e
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S) as client:
+            r = await client.delete(self._data_url("/v2/user/access"),
+                                    headers={"Authorization": f"Bearer {blob['access_token']}"})
         return r.status_code
 
     async def ensure_fresh(self, conn, account_key: str, blob: dict,
-                           force: bool = False) -> dict:
+                           force: bool = False, keep_account: bool = False) -> dict:
         orig_token = blob["access_token"]
         if not force and blob["expires_at"] - time.time() > REFRESH_MARGIN_S:
             return blob
@@ -176,6 +182,19 @@ class WhoopApi:
                 except ValueError:
                     err = ""
                 if err == "invalid_grant":
+                    # The lock is per process: revoke.py may have rotated this very
+                    # token. Then the stored pair is new, and the grant is alive.
+                    await asyncio.sleep(ROTATION_SETTLE_S)
+                    current = store.get_account_tokens(conn, "whoop", account_key,
+                                                       self._cfg.gateway_secret)
+                    if current is not None:
+                        stored = json.loads(current)
+                        if stored["refresh_token"] != blob["refresh_token"]:
+                            return stored
+                    if keep_account:
+                        raise WhoopGrantRevoked(
+                            "WHOOP no longer accepts the stored tokens (the member may have "
+                            "disconnected the app, WHOOP doesn't say)")
                     # The member revoked the app at WHOOP (or the rotation was
                     # lost for good). Per the WHOOP API Terms of Use, stored
                     # content is deleted on termination: purge the dead blob
@@ -191,7 +210,8 @@ class WhoopApi:
             new["user_id"] = blob.get("user_id")
             new["email"] = blob.get("email")
             # Persist BEFORE using: the old pair is already dead upstream.
-            store.upsert_account(conn, "whoop", account_key, json.dumps(new),
-                                 self._cfg.gateway_secret)
+            # Update only: a purge during the refresh must stay a purge.
+            store.update_account_blob(conn, "whoop", account_key, json.dumps(new),
+                                      self._cfg.gateway_secret)
             log("whoop-refresh-ok", account=account_key)
             return new

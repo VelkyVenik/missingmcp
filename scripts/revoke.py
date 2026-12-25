@@ -133,15 +133,14 @@ def purge_email(conn, email: str) -> int:
 def revoke_whoop_grant(db_path: str, key: str) -> tuple[bool, str]:
     """Revoke the member's grant at WHOOP through the gateway's own client
     (refresh + persist the rotated token first — WHOOP rotates on every use).
-    Returns (slot_freed, note): freed when revoked, already gone, or there is
-    no stored grant; otherwise the note says why not. Imports the gateway lazily so the rest of
-    this script stays stdlib-only."""
+    Returns (confirmed, note): confirmed when WHOOP revoked it or there is no
+    stored grant; otherwise the note says why not. Imports the gateway lazily so
+    the rest of this script stays stdlib-only."""
     import asyncio
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
     from missingmcp import store
     from missingmcp.config import load_config
-    from missingmcp.adapters.whoop.api import (WhoopApi, WhoopAuthError, WhoopGrantRevoked,
-                                               WhoopRevokeFailed)
+    from missingmcp.adapters.whoop.api import WhoopApi, WhoopAuthError, WhoopRevokeFailed
     cfg = load_config(os.environ)
     if not (cfg.whoop_client_id and cfg.whoop_client_secret):
         return False, "WHOOP_CLIENT_ID/WHOOP_CLIENT_SECRET not set (run inside the gateway container)"
@@ -152,8 +151,6 @@ def revoke_whoop_grant(db_path: str, key: str) -> tuple[bool, str]:
             return True, "No stored WHOOP grant."
         try:
             asyncio.run(WhoopApi(cfg).revoke_access(conn, key, json.loads(raw)))
-        except WhoopGrantRevoked:
-            return True, "The grant was already gone at WHOOP."   # invalid_grant
         except (WhoopAuthError, WhoopRevokeFailed) as e:
             return False, str(e)
         return True, "Revoked the grant at WHOOP."
@@ -243,6 +240,9 @@ def main():
         else:
             msg += f" {note}"
     if args.purge:
+        # Again: a pending code may have been exchanged while WHOOP was answering.
+        conn.execute("DELETE FROM access_tokens WHERE adapter=? AND account_key=?",
+                     (adapter, key))
         conn.execute("DELETE FROM tool_usage WHERE adapter=? AND account_key=?",
                      (adapter, key))
         conn.execute("DELETE FROM daily_activity WHERE adapter=? AND account_key=?",
@@ -276,13 +276,12 @@ def main():
         print("Reminder: also delete the person in PostHog "
               "(EU project → People) to complete the off-boarding.")
     if whoop_kept:
-        # --keep-whoop-grant: the purge dropped our only handle on the grant,
-        # which (and its slot under the member cap) stays at WHOOP. The
-        # WHOOP_MEMBER_CAP gate and the report's slot line count our account
-        # rows, so they now undercount by one until the member disconnects the
-        # app in WHOOP.
-        print("WARNING: the WHOOP grant is NOT revoked at WHOOP — this member "
-              "still holds a slot under WHOOP_MEMBER_CAP, but the gate and "
+        # --keep-whoop-grant: the purge dropped our only handle on the grant. If
+        # it (and its slot under the member cap) is still there, the
+        # WHOOP_MEMBER_CAP gate and the report's slot line, which count our
+        # account rows, undercount by one until the member disconnects the app.
+        print(f"WARNING: WHOOP did not confirm the revocation ({note}) — this member "
+              "may still hold a slot under WHOOP_MEMBER_CAP, but the gate and "
               "`mmcp report` no longer count it.")
 
 

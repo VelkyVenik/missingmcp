@@ -359,19 +359,53 @@ def test_revoke_purge_whoop_keep_grant_purges_locally_with_a_warning(tmp_path, f
     fake_whoop.revoke_status = 500
     out = run_script("revoke", ["--db", db, "--account", "whoop:w@example.com", "--purge",
                                 "--keep-whoop-grant"], capsys, monkeypatch)
-    assert "WARNING: the WHOOP grant is NOT revoked" in out
+    assert "WARNING: WHOOP did not confirm" in out and "HTTP 500" in out
     assert _whoop_rows(db)["accounts"] == 0
 
 
-def test_revoke_purge_whoop_grant_already_gone(tmp_path, fake_whoop, capsys, monkeypatch):
-    """Refresh → invalid_grant: the member disconnected at WHOOP, the slot is free."""
+def test_revoke_purge_whoop_dead_tokens_need_the_override(tmp_path, fake_whoop,
+                                                          capsys, monkeypatch):
+    """invalid_grant: the member disconnected, or a rotation was lost and they still
+    hold a slot. Not a confirmation, so the operator decides."""
     db = _whoop_db(tmp_path, fake_whoop, monkeypatch, expires_in=-10)
     fake_whoop.refresh_fails = True
-    out = run_script("revoke", ["--db", db, "--account", "whoop:w@example.com", "--purge"],
-                     capsys, monkeypatch)
-    assert "already gone at WHOOP" in out
-    assert not _deletes(fake_whoop)
+    argv = ["--db", db, "--account", "whoop:w@example.com", "--purge"]
+    with pytest.raises(SystemExit) as e:
+        run_script("revoke", argv, capsys, monkeypatch)
+    assert "NOT purged" in str(e.value)
+    assert _whoop_rows(db)["accounts"] == 1
+    out = run_script("revoke", argv + ["--keep-whoop-grant"], capsys, monkeypatch)
+    assert "WARNING" in out and not _deletes(fake_whoop)
     assert _whoop_rows(db) == {"accounts": 0, "access_tokens": 0, "tool_usage": 0}
+
+
+def test_revoke_purge_whoop_override_works_when_whoop_is_unreachable(tmp_path, fake_whoop,
+                                                                     capsys, monkeypatch):
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch, expires_in=-10)   # refresh comes first
+    monkeypatch.setenv("WHOOP_API_BASE", "http://127.0.0.1:1")
+    argv = ["--db", db, "--account", "whoop:w@example.com", "--purge"]
+    with pytest.raises(SystemExit) as e:
+        run_script("revoke", argv, capsys, monkeypatch)
+    assert "unreachable" in str(e.value)
+    run_script("revoke", argv + ["--keep-whoop-grant"], capsys, monkeypatch)
+    assert _whoop_rows(db)["accounts"] == 0
+
+
+def test_revoke_purge_whoop_drops_tokens_issued_while_whoop_answers(tmp_path, fake_whoop,
+                                                                    capsys, monkeypatch):
+    db = _whoop_db(tmp_path, fake_whoop, monkeypatch)
+    mod = load_script("revoke")
+
+    def slow_whoop(db_path, key):
+        conn = store.init_db(db_path)      # a pending code is exchanged meanwhile
+        store.create_access_token(conn, "ff66" + "0" * 60, "whoop", key, "client-1")
+        conn.close()
+        return True, "Revoked the grant at WHOOP."
+    monkeypatch.setattr(mod, "revoke_whoop_grant", slow_whoop)
+    monkeypatch.setattr(sys, "argv", ["revoke.py", "--db", db, "--account",
+                                      "whoop:w@example.com", "--purge"])
+    mod.main()
+    assert _whoop_rows(db)["access_tokens"] == 0
 
 
 def test_revoke_purge_whoop_ambiguous_refresh_error_does_not_purge(tmp_path, fake_whoop,
