@@ -247,7 +247,9 @@ async def test_queued_call_is_skipped_when_the_client_hung_up(tmp_path, slow_wor
     async def passthrough(request, call_next):
         return await call_next(request)
     app.add_middleware(BaseHTTPMiddleware, dispatch=passthrough)
-    server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="error"))
+    # log_config=None: uvicorn's default would reconfigure logging for the whole
+    # test process (test_log.py then misses the uvicorn records).
+    server = uvicorn.Server(uvicorn.Config(app, port=0, log_config=None))
     task = asyncio.create_task(server.serve())
     while not server.started:
         await asyncio.sleep(0.01)
