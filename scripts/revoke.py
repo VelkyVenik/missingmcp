@@ -72,17 +72,26 @@ def parse_account(value: str) -> tuple[str, str]:
     return adapter.strip().lower(), key.strip().lower()
 
 
-def purge_worker_dir(data_dir: str, key: str) -> bool:
-    """Remove the plaintext token files the garmin worker used. True if there were any."""
+def purge_worker_dirs(conn, data_dir: str, key: str) -> int:
+    """Remove the plaintext token files the garmin worker used, including a
+    directory left under the pre-2026-12-25 name. Returns how many were removed."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
-    from missingmcp.workdir import workdir_name
+    from missingmcp.workdir import legacy_workdir_name, workdir_name
+    names = {workdir_name(key)}
+    legacy = legacy_workdir_name(key)
+    # a+b@x used to live in a_b@x — which is a_b@x's own directory if that account exists.
+    if not conn.execute("SELECT 1 FROM accounts WHERE adapter='garmin' AND account_key=?",
+                        (legacy,)).fetchone():
+        names.add(legacy)
     users = os.path.join(data_dir, "users")
-    path = os.path.join(users, workdir_name(key))
-    # Never users/ itself or anything outside it, whatever was typed as the key.
-    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(users) or not os.path.isdir(path):
-        return False
-    shutil.rmtree(path)
-    return True
+    removed = 0
+    for name in names:
+        path = os.path.join(users, name)
+        # Never users/ itself or anything outside it, whatever was typed as the key.
+        if os.path.dirname(os.path.realpath(path)) == os.path.realpath(users) and os.path.isdir(path):
+            shutil.rmtree(path)
+            removed += 1
+    return removed
 
 
 def purge_email(conn, email: str) -> int:
@@ -184,8 +193,7 @@ def main():
     if args.purge and adapter == "garmin":   # the only worker-based adapter
         # Like the gateway: users/ lives in DATA_DIR even when the DB doesn't.
         data_dir = os.environ.get("DATA_DIR") or os.path.dirname(db_path)
-        msg += (" Removed the worker's token directory." if purge_worker_dir(data_dir, key)
-                else " No worker token directory.")
+        msg += f" Removed {purge_worker_dirs(conn, data_dir, key)} worker token directory(ies)."
     posthog_event("account_revoked", key, {"adapter": adapter, "purged": bool(args.purge)})
     print(msg)
     if args.purge:

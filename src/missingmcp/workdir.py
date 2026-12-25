@@ -15,3 +15,9 @@ def workdir_name(key: str) -> str:
     if _UNSAFE.search(key):
         return "~" + hashlib.sha256(key.encode("utf-8")).hexdigest()
     return key
+
+
+def legacy_workdir_name(key: str) -> str:
+    """The name used until 2026-12-25. Not unique: it can be the current directory
+    of another account, so check that before touching it."""
+    return _UNSAFE.sub("_", key)

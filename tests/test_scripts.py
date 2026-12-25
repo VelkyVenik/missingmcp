@@ -219,6 +219,21 @@ def test_purge_finds_token_files_in_data_dir_when_the_db_is_elsewhere(
     assert not d.exists()
 
 
+@pytest.mark.parametrize("other_exists", [False, True])
+def test_purge_removes_a_legacy_directory_only_when_no_account_owns_it(
+        other_exists, seeded_db, tmp_path, capsys, monkeypatch):
+    conn = store.init_db(seeded_db)
+    store.upsert_account(conn, "garmin", "bob+run@example.com", "{}", SECRET)
+    if other_exists:
+        store.upsert_account(conn, "garmin", "bob_run@example.com", "{}", SECRET)
+    conn.close()
+    d = tmp_path / "users" / "bob_run@example.com"
+    d.mkdir(parents=True)
+    run_script("revoke", ["--db", seeded_db, "--account", "bob+run@example.com", "--purge"],
+               capsys, monkeypatch)
+    assert d.exists() == other_exists
+
+
 def test_purge_runs_on_plain_python(seeded_db, tmp_path):
     # -S: no site-packages, like an operator's bare python3.
     d = tmp_path / "users" / "alice@example.com"
