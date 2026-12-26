@@ -76,6 +76,11 @@ _PAGE_REASONS = {
 _EGRESS_FAILURE = re.compile(r"CONNECT tunnel failed|ProxyError|curl: \((?:5|7|97)\)")
 
 
+# garminconnect >= 0.3.23: the password was right, but Garmin's token service was
+# down. Not a block, so it must not cool the account or rest the egress.
+_ACCEPTED = "Garmin accepted the login"
+
+
 def _page_title(err: Exception) -> str | None:
     m = _UNEXPECTED_TITLE.search(str(err))
     return m.group(1) if m else None
@@ -119,6 +124,8 @@ def start_login(email: str, password: str, attempts: int = 2,
         last, (GarminConnectTooManyRequestsError, GarminConnectConnectionError)) else "unknown"
     if reason == "blocked" and _EGRESS_FAILURE.search(str(last)):
         reason = "egress"
+    elif reason == "blocked" and _ACCEPTED in str(last):
+        reason = "unknown"
     page = _page_title(last) if last else None
     reason = _PAGE_REASONS.get(page, reason)
     raise GarminLoginError(str(last) if last else "login failed", reason=reason, page=page)

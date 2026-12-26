@@ -37,7 +37,7 @@ class GarminWorkerForward:
     # Optional WorkerForward hook — probed with getattr by the proxy. Tools that
     # parse FIT files in pure Python: seconds of a full core per call.
     heavy_tools = frozenset({"get_activity_fit_data", "get_activity_fit_messages",
-                             "get_power_duration_curve"})
+                             "get_activity_resampled_stream", "get_power_duration_curve"})
 
     # Optional WorkerForward hook — probed with getattr by the proxy. Newer
     # clients open with server/discover, which the worker's SDK (mcp<2) rejects:

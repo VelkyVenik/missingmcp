@@ -182,6 +182,22 @@ def test_sign_in_page_coming_back_is_wrong_credentials_not_blocked():
     assert ei.value.page == "GARMIN Authentication Application"
 
 
+def test_garmin_token_outage_after_a_good_password_is_not_blocked():
+    # The real library's error, so a reworded message shows up here.
+    import inspect
+    from garminconnect.client import session
+    assert garmin_login._ACCEPTED in inspect.getsource(session)
+
+    g = MagicMock()
+    g.login.side_effect = garmin_login.GarminConnectConnectionError(
+        "Garmin accepted the login, but its token service did not issue a token "
+        "(HTTP 429); try again later")
+    with patch.object(garmin_login, "Garmin", return_value=g):
+        with pytest.raises(garmin_login.GarminLoginError) as ei:
+            garmin_login.start_login("me@x.cz", "pw", sleep=lambda s: None)
+    assert ei.value.reason == "unknown" and g.login.call_count == 1
+
+
 def test_set_password_page_is_password_reset():
     with patch.object(garmin_login, "Garmin", side_effect=_exhausted("Set Password")):
         with pytest.raises(garmin_login.GarminLoginError) as ei:
