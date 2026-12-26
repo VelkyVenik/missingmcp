@@ -1072,6 +1072,38 @@ def _pumped(capsys, lines):
             if x.strip() and jsonlib.loads(x)["event"] == "worker-log"]
 
 
+@pytest.mark.parametrize("found_by", ["reap", "next-request"])
+async def test_a_worker_that_died_on_its_own_is_logged(tmp_path, fake_worker, capsys, found_by):
+    # Its shutdown lines are dropped by the pump, so this event is the only trace.
+    import json as jsonlib
+
+    class Proc:
+        rc = None
+        def poll(self): return self.rc
+        def terminate(self): self.rc = self.rc if self.rc is not None else 0
+        def kill(self): self.terminate()
+
+    procs = []
+
+    def spawn(*a):
+        procs.append(Proc())
+        return procs[-1]
+
+    cfg = _config(tmp_path, worker_port_start=fake_worker.port,
+                  worker_port_end=fake_worker.port)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=spawn)
+    await mgr.ensure_worker("me@x.cz", "{}")
+    procs[0].rc = -9
+    if found_by == "reap":
+        await mgr.reap_idle()
+    else:
+        await mgr.ensure_worker("me@x.cz", "{}")
+    mgr.shutdown()
+    events = [jsonlib.loads(x) for x in capsys.readouterr().out.splitlines() if x.strip()]
+    exited = [(e["account"], e["returncode"]) for e in events if e["event"] == "worker-exited"]
+    assert exited == [("me@x.cz", -9)]
+
+
 def test_pump_drops_routine_worker_chatter(capsys):
     # Over half of all log lines (2026-12-26); wording as seen in production.
     assert _pumped(capsys, [

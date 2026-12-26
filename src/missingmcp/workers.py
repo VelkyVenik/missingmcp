@@ -192,6 +192,8 @@ class WorkerManager:
                     # Gone before the new credentials reach the directory: a last
                     # write of its own would pass for a rotation of them.
                     await self._kill(h)
+            elif h is not None:
+                self._log_exited(h)
             if h is not None:
                 self._terminate(h)
                 self._workers.pop(key, None)
@@ -353,6 +355,12 @@ class WorkerManager:
                 except OSError as e:
                     log_exc("worker-purge-failed", e, error=type(e).__name__)
 
+    @staticmethod
+    def _log_exited(h: WorkerHandle) -> None:
+        """A registered worker that is already dead: the manager didn't stop it
+        (OOM kill, crash, a stray signal), and its own output may not say so."""
+        log("worker-exited", port=h.port, account=h.key, returncode=h.process.poll())
+
     async def reap_idle(self) -> None:
         now = self._clock()
         reaped = False
@@ -362,6 +370,8 @@ class WorkerManager:
             # Reap dead processes always; reap idle ones only when no request is
             # streaming through them.
             if dead or (idle_expired and h.inflight == 0):
+                if dead:
+                    self._log_exited(h)
                 self._terminate(h)
                 self._workers.pop(key, None)
                 # Capture any rotation written since the last tick — after the
