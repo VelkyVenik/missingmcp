@@ -32,6 +32,25 @@ _WORKER_ROUTINE = "ASGI callable returned without completing response"
 # already records each forward with status and latency.
 _WORKER_ACCESS = re.compile(
     r'^INFO:\s+127\.0\.0\.1:\d+ - "(?:GET|POST|DELETE) /(?:healthz|readyz|mcp)\b[^"]*" \d{3}\b')
+# Also dropped (2026-12-26, over half of all log lines): what every healthy
+# worker prints on each boot, request and shutdown. worker-started, mcp-request
+# and the reap/evict events already record those. Whole-line matches only, so a
+# new or reworded line is kept.
+_WORKER_CHATTER = re.compile(
+    r"INFO:\s+(?:Started server process \[\d+\]"
+    r"|Waiting for application startup\."
+    r"|Application startup complete\."
+    r"|Uvicorn running on http://127\.0\.0\.1:\d+ \(Press CTRL\+C to quit\)"
+    r"|Shutting down"
+    r"|Waiting for application shutdown\."
+    r"|Application shutdown complete\."
+    r"|Finished server process \[\d+\])"
+    r"|Serving MCP over streamable-http \(stateless\) on 127\.0\.0\.1:\d+"
+    r"|StreamableHTTP session manager (?:started|shutting down)"
+    r"|Terminating session: None"
+    r"|Processing request of type \w+"
+    r"|Trying to login to Garmin Connect using token data from directory '[^']*'\.\.\."
+    r"|Garmin Connect client initialized successfully\.")
 # A request the worker's MCP SDK can't parse (e.g. a newer client probing
 # "server/discover") dumps one pydantic line pair per request type — ~90 lines
 # per probe. Only the summary line ("Failed to validate request: N validation
@@ -47,14 +66,16 @@ def _pump_worker_output(stream, account: str) -> None:
     """Forward a worker's merged stdout/stderr line-by-line into the structured
     log (event `worker-log`, filterable by account). Runs on a daemon
     thread until the pipe closes; replaces the old per-user worker.log files on
-    the volume (unbounded, only reachable over ssh). Sign-in readiness is no
+    the volume (unbounded, only reachable over ssh). Known routine lines are
+    dropped; errors and anything unrecognized are kept. Sign-in readiness is no
     longer inferred from these lines — WorkerManager polls ``/readyz`` when the
     forward advertises ``readiness_path``; stderr stays diagnostics-only."""
     in_validation = False
     try:
         for raw in stream:
             line = raw.rstrip()
-            if not line or _WORKER_ACCESS.match(line):
+            if (not line or _WORKER_ACCESS.match(line)
+                    or _WORKER_CHATTER.fullmatch(line)):
                 continue
             if in_validation and _VALIDATION_DETAIL.match(line):
                 continue
@@ -171,6 +192,8 @@ class WorkerManager:
                     # Gone before the new credentials reach the directory: a last
                     # write of its own would pass for a rotation of them.
                     await self._kill(h)
+            elif h is not None:
+                self._log_exited(h)
             if h is not None:
                 self._terminate(h)
                 self._workers.pop(key, None)
@@ -332,6 +355,12 @@ class WorkerManager:
                 except OSError as e:
                     log_exc("worker-purge-failed", e, error=type(e).__name__)
 
+    @staticmethod
+    def _log_exited(h: WorkerHandle) -> None:
+        """A registered worker that is already dead: the manager didn't stop it
+        (OOM kill, crash, a stray signal), and its own output may not say so."""
+        log("worker-exited", port=h.port, account=h.key, returncode=h.process.poll())
+
     async def reap_idle(self) -> None:
         now = self._clock()
         reaped = False
@@ -341,6 +370,8 @@ class WorkerManager:
             # Reap dead processes always; reap idle ones only when no request is
             # streaming through them.
             if dead or (idle_expired and h.inflight == 0):
+                if dead:
+                    self._log_exited(h)
                 self._terminate(h)
                 self._workers.pop(key, None)
                 # Capture any rotation written since the last tick — after the

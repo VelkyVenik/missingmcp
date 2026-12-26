@@ -15,7 +15,7 @@ usage() {
 	cat >&2 <<'EOF'
 usage: sudo mmcp <command>
   logs [SINCE] [--grep TEXT]  gateway log, structured JSON, one event per line
-                              SINCE: 30m, 6h, 1d, 7d (default 1h) — journal keeps up to 10 GB, across deploys
+                              SINCE: 30m, 6h, 1d, 7d (default 1h) — journal keeps up to 20 GB, across deploys
   status                      container state, memory/CPU, /healthz, account/token/worker counts
   metrics [PERIOD]            host CPU / RAM / swap / network / load from sysstat (1-min samples, 28 days kept)
                               PERIOD: 1d (default, per hour) or 2d..28d (per day), times in UTC

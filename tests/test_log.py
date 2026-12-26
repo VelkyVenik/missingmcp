@@ -73,7 +73,7 @@ def test_file_tee_writes_each_record_once_as_json(tmp_path):
 
 def test_worker_pump_emits_structured_lines_with_severity(capsys):
     lines = io.StringIO(
-        "INFO:     Uvicorn running on http://127.0.0.1:9000\n"
+        "INFO:     an unfamiliar line\n"
         "\n"
         "ERROR:    something broke\n"
         "plain progress line\n"

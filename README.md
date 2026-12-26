@@ -352,7 +352,8 @@ journalctl -t missingmcp-gateway -f -o cat           # live structured-JSON even
 All logging is structured JSON on stdout (one event per line) with a proper
 `level` attribute — including uvicorn/stdlib records (event `stdlib-log`) and
 each worker's own output (event `worker-log`, with an `account` attribute;
-lines matching ERROR/Traceback are elevated to error severity). That makes
+lines matching ERROR/Traceback are elevated to error severity, and the routine
+boot/request/shutdown lines of a healthy worker are dropped). That makes
 everything greppable — e.g. `"event": "worker-log"` plus the account's email
 to trace one user's worker, or `"level": "error"` for problems. Request latency is recorded per call in the
 `mcp-response` event (`ttfb_ms`, `total_ms`, `bytes`, `tool`, `account`);

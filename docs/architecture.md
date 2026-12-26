@@ -153,7 +153,9 @@ lazy spawn, `/healthz` poll, idle reaper, LRU cap; dirs `0700` are
 manager-owned, credential files come from `forward.materialize` (`0600`).
 `spawn` is injectable for tests. Worker stdout/stderr is pumped line-by-line
 into the structured log (`event=worker-log`, `account` attr, ERROR/Traceback
-lines elevated) — no per-user `worker.log` files on the volume.
+lines elevated; the known routine lines of a healthy worker — boot, shutdown,
+sign-in, per-request — are dropped, unknown lines kept; a worker that died on its own is logged as `worker-exited`
+with its `returncode`) — no per-user `worker.log` files on the volume.
 
 **Login gate** (garmin_mcp ≥ `e8554bc`, `/readyz` since `8e809d8`): the worker
 signs in to Garmin on a background thread and answers `/healthz` *before* the

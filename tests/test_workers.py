@@ -1072,6 +1072,75 @@ def _pumped(capsys, lines):
             if x.strip() and jsonlib.loads(x)["event"] == "worker-log"]
 
 
+@pytest.mark.parametrize("found_by", ["reap", "next-request"])
+async def test_a_worker_that_died_on_its_own_is_logged(tmp_path, fake_worker, capsys, found_by):
+    # Its shutdown lines are dropped by the pump, so this event is the only trace.
+    import json as jsonlib
+
+    class Proc:
+        rc = None
+        def poll(self): return self.rc
+        def terminate(self): self.rc = self.rc if self.rc is not None else 0
+        def kill(self): self.terminate()
+
+    procs = []
+
+    def spawn(*a):
+        procs.append(Proc())
+        return procs[-1]
+
+    cfg = _config(tmp_path, worker_port_start=fake_worker.port,
+                  worker_port_end=fake_worker.port)
+    mgr = workers.WorkerManager(cfg, GarminWorkerForward(cfg), spawn=spawn)
+    await mgr.ensure_worker("me@x.cz", "{}")
+    procs[0].rc = -9
+    if found_by == "reap":
+        await mgr.reap_idle()
+    else:
+        await mgr.ensure_worker("me@x.cz", "{}")
+    mgr.shutdown()
+    events = [jsonlib.loads(x) for x in capsys.readouterr().out.splitlines() if x.strip()]
+    exited = [(e["account"], e["returncode"]) for e in events if e["event"] == "worker-exited"]
+    assert exited == [("me@x.cz", -9)]
+
+
+def test_pump_drops_routine_worker_chatter(capsys):
+    # Over half of all log lines (2026-12-26); wording as seen in production.
+    assert _pumped(capsys, [
+        "INFO:     Started server process [4242]",
+        "INFO:     Waiting for application startup.",
+        "StreamableHTTP session manager started",
+        "INFO:     Application startup complete.",
+        "INFO:     Uvicorn running on http://127.0.0.1:9000 (Press CTRL+C to quit)",
+        "Serving MCP over streamable-http (stateless) on 127.0.0.1:9000",
+        "Trying to login to Garmin Connect using token data from directory "
+        "'/data/users/me@x.cz/tokens'...",
+        "Garmin Connect client initialized successfully.",
+        "Processing request of type CallToolRequest",
+        "Terminating session: None",
+        "INFO:     Shutting down",
+        "INFO:     Waiting for application shutdown.",
+        "StreamableHTTP session manager shutting down",
+        "INFO:     Application shutdown complete.",
+        "INFO:     Finished server process [4242]",
+    ]) == []
+
+
+def test_pump_keeps_errors_and_lines_that_only_resemble_chatter(capsys):
+    lines = [
+        "Garmin Connect client failed to initialize (see errors above).",
+        "Failed to validate request: 87 validation errors for ClientRequest",
+        "Traceback (most recent call last):",
+        '  File "/opt/garmin-mcp/x.py", line 1, in connectapi',
+        "GarminConnectConnectionError: API Error 400",
+        "Terminating session: 1f2e3d",
+        "Processing request of type CallToolRequest failed: boom",
+        "INFO:     Shutting down after an error",
+        "delete_workouts: deleted workout 1 name='Run'",
+    ]
+    assert _pumped(capsys, lines) == lines
+
+
 def test_pump_drops_the_workers_uvicorn_access_lines(capsys):
     # ~30 % of all log lines (2026-10-19); mcp-response records each forward.
     kept = _pumped(capsys, [
@@ -1079,10 +1148,10 @@ def test_pump_drops_the_workers_uvicorn_access_lines(capsys):
         'INFO:     127.0.0.1:38648 - "GET /readyz HTTP/1.1" 503 Service Unavailable',
         'INFO:     127.0.0.1:37698 - "POST /mcp HTTP/1.1" 200 OK',
         'INFO:     127.0.0.1:37698 - "DELETE /mcp HTTP/1.1" 405 Method Not Allowed',
-        "Garmin Connect client initialized successfully.",
+        "some other worker line",
         'INFO:     127.0.0.1:1 - "GET /other HTTP/1.1" 200 OK',
     ])
-    assert kept == ["Garmin Connect client initialized successfully.",
+    assert kept == ["some other worker line",
                     'INFO:     127.0.0.1:1 - "GET /other HTTP/1.1" 200 OK']
 
 
