@@ -217,6 +217,17 @@ def build_app(config: Config) -> Starlette:
     async def garmin_grok(request):
         return HTMLResponse(_fill_meters(garmin_grok_page))
 
+    # Prompt ideas for people already connected — every connector, any client.
+    prompts_page = _render(
+        "prompts.html", "What to ask — MissingMCP",
+        "Ready-to-copy prompts for Claude, ChatGPT and Grok: training plans, sleep "
+        "and recovery with your fitness data, charging and heating with your car.",
+        path="/prompts",
+        social_desc="Ready-to-copy prompts for your fitness data and your car.")
+
+    async def prompts_view(request):
+        return HTMLResponse(prompts_page)
+
     privacy_page = _render(
         "privacy.html", "Privacy — MissingMCP",
         "What MissingMCP stores, what it never stores, and how to revoke "
@@ -320,7 +331,7 @@ def build_app(config: Config) -> Starlette:
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
         + "".join(f"  <url><loc>{base}{path}</loc></url>\n"
                   for path in ["/"] + [f"/{a.name}" for a in adapters.values()]
-                  + ["/garmin/chatgpt", "/garmin/grok"])
+                  + ["/garmin/chatgpt", "/garmin/grok", "/prompts"])
         + "</urlset>\n")
     llms_txt = (
         "# MissingMCP\n\n"
@@ -341,7 +352,8 @@ def build_app(config: Config) -> Starlette:
         "paste the MCP endpoint URL above with OAuth → Create as a plugin. "
         f"Guide: {base}/garmin/chatgpt\n"
         "- In Grok: grok.com/connectors → New Connector → Custom → paste the "
-        f"MCP endpoint URL above. Guide: {base}/garmin/grok\n\n"
+        f"MCP endpoint URL above. Guide: {base}/garmin/grok\n"
+        f"- Example prompts: {base}/prompts\n\n"
         "## Source\n"
         "- Gateway: https://github.com/VelkyVenik/missingmcp\n"
         "- Garmin worker: https://github.com/Taxuspt/garmin_mcp\n")
@@ -563,6 +575,7 @@ def build_app(config: Config) -> Starlette:
         Route("/", home, methods=["GET"]),
         Route("/garmin/chatgpt", garmin_chatgpt, methods=["GET"]),
         Route("/garmin/grok", garmin_grok, methods=["GET"]),
+        Route("/prompts", prompts_view, methods=["GET"]),
         Route("/privacy", privacy, methods=["GET"]),
         Route("/unsubscribe", unsubscribe_get, methods=["GET"]),
         Route("/unsubscribe", unsubscribe_post, methods=["POST"]),
