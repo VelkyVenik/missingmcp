@@ -217,6 +217,37 @@ def _heavy_call_rejected(body) -> JSONResponse:
                      "for each result, and try this one again in a minute."}]}})
 
 
+def _unsupported_method_answer(request, forward, body) -> "bytes | None":
+    """The worker's own answer to a method it doesn't know, or None to forward.
+
+    Byte for byte what the MCP SDK sends (tests/test_stateless_worker.py compares
+    them), so a client can't tell the difference. Anything the worker would treat
+    in another way (a notification, a malformed envelope or headers) is forwarded."""
+    methods = getattr(forward, "unsupported_methods", ())
+    if not methods or not getattr(forward, "stateless", False):
+        return None
+    try:
+        req = json.loads(body)
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(req, dict) or not isinstance(req.get("method"), str)
+            or req["method"] not in methods):
+        return None
+    rid = req.get("id")
+    sid = request.headers.get("mcp-session-id")
+    accept = [a.strip() for a in request.headers.get("accept", "").split(",")]
+    if (req.get("jsonrpc") != "2.0" or type(rid) not in (int, str)
+            or not isinstance(req.get("params", {}), dict)
+            or (sid and not security.validate_session_id(sid))
+            or not all(any(a.startswith(t) for a in accept)
+                       for t in ("application/json", "text/event-stream"))):
+        return None
+    error = json.dumps({"jsonrpc": "2.0", "id": rid, "error": {
+        "code": -32602, "message": "Invalid request parameters", "data": ""}},
+        separators=(",", ":"))
+    return f"event: message\r\ndata: {error}\r\n\r\n".encode()
+
+
 class _BootCalledOff(Exception):
     """The request must not go on after its wait for a boot slot; carries the answer."""
 
@@ -338,6 +369,13 @@ async def _dispatch(request, method, adapter, conn, manager, config, secret, usa
             _capture_mcp(ph_event, key, status, ms, ms, len(payload),
                          _rpc_failed(payload, ctype))
         return Response(payload, status_code=status, headers=headers)
+
+    answer = _unsupported_method_answer(request, adapter.forward, body)
+    if answer is not None:
+        ms = int((time.monotonic() - t0) * 1000)
+        log("mcp-response", adapter=adapter.name, account=key, tool=tool,
+            status=200, ttfb_ms=ms, total_ms=ms, bytes=len(answer))
+        return Response(answer, headers={"Content-Type": "text/event-stream"})
 
     # --- strategy dispatch: where the upstream is and what extra headers it needs
     remote = is_remote(adapter.forward)

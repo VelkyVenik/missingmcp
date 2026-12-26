@@ -57,6 +57,7 @@ class Gateway:
             "GARMIN_MCP_STATELESS_HTTP": "true" if stateless else "false"})
         self.conn = store.init_db(":memory:")
         adapter = GarminAdapter(cfg)
+        self.forward = adapter.forward
         self.mgr = workers.WorkerManager(cfg, adapter.forward)
         rate = security.RateLimiter()
         for owner in ("alice", "bob"):
@@ -73,9 +74,8 @@ class Gateway:
             return Route("/garmin/mcp", h, methods=[method])
         self.client = TestClient(Starlette(routes=[route(m) for m in ("POST", "GET", "DELETE")]))
 
-    def post(self, owner, payload, sid=None):
-        headers = {"Authorization": f"Bearer tok-{owner}",
-                   "Accept": "application/json, text/event-stream"}
+    def post(self, owner, payload, sid=None, accept="application/json, text/event-stream"):
+        headers = {"Authorization": f"Bearer tok-{owner}", "Accept": accept}
         if sid:
             headers["Mcp-Session-Id"] = sid
         return self.client.post("/garmin/mcp", json=payload, headers=headers)
@@ -175,3 +175,56 @@ def test_get_and_delete_are_405_without_touching_a_worker(gateway, capsys):
             if line.startswith("{")]
     assert [r["status"] for r in rows
             if r.get("event") == "mcp-response" and r.get("tool") is None] == [405, 405]
+
+
+def _discover(**over):
+    return {"jsonrpc": "2.0", "id": 7, "method": "server/discover", **over}
+
+
+@pytest.mark.parametrize("gateway", [(True, 1)], indirect=True)
+def test_server_discover_gets_the_workers_answer_without_a_worker(gateway, monkeypatch):
+    asked = [_discover(), _discover(id="7"), _discover(id="žluť\u2028"),
+             _discover(params={"_meta": {"x": 1}})]
+    ours = [gateway.post("alice", p) for p in asked]
+    assert gateway.mgr._workers == {}                       # nobody booted
+
+    monkeypatch.setattr(type(gateway.forward), "unsupported_methods", frozenset())
+    theirs = [gateway.post("alice", p) for p in asked]      # the real SDK
+    assert gateway.mgr._workers
+    for a, b in zip(ours, theirs):
+        assert (a.status_code, a.headers["content-type"]) == (
+            b.status_code, b.headers["content-type"])
+        assert json.loads(a.text.split("data: ")[1]) == json.loads(b.text.split("data: ")[1])
+    assert ours[0].content == theirs[0].content
+
+
+@pytest.mark.parametrize("gateway", [(True, 1)], indirect=True)
+@pytest.mark.parametrize("payload, status", [
+    ({"jsonrpc": "2.0", "method": "server/discover"}, 202),     # a notification
+    (_discover(id=None), 202),
+    (_discover(jsonrpc="1.0"), 400),
+    (_discover(method=["server/discover"]), 400),
+    (_discover(method={}), 400),
+    ({"jsonrpc": "2.0", "id": 7, "method": "tools/call",        # a tool of that name
+      "params": {"name": "server/discover", "arguments": {}}}, 200),
+])
+def test_other_shapes_of_server_discover_still_reach_the_worker(gateway, payload, status):
+    assert gateway.post("alice", payload).status_code == status
+    assert gateway.mgr._workers
+
+
+@pytest.mark.parametrize("gateway", [(True, 1)], indirect=True)
+@pytest.mark.parametrize("headers, status", [
+    ({"sid": "bad id"}, 400),
+    ({"accept": "application/json"}, 406),
+    ({"accept": "application/json, x-text/event-stream"}, 406),
+])
+def test_server_discover_headers_are_still_validated(gateway, headers, status):
+    assert gateway.post("alice", _discover(), **headers).status_code == status
+
+
+@pytest.mark.parametrize("gateway", [(True, 1)], indirect=True)
+def test_server_discover_still_needs_a_valid_token(gateway):
+    r = gateway.client.post("/garmin/mcp", json=_discover(),
+                            headers={"Authorization": "Bearer tok-mallory"})
+    assert r.status_code == 401
