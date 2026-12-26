@@ -181,7 +181,7 @@
     <div class="wrap">
       <h2 class="sec-h">All tools</h2>
 <!-- GENERATED:TOOLS:BEGIN — do not edit by hand; regenerate with scripts/gen_garmin_tools.py -->
-      <p class="lede">All <strong>157 tools</strong> this connector currently exposes, grouped by area &mdash; straight from the <a href="https://github.com/Taxuspt/garmin_mcp">garmin_mcp</a> source (<a href="https://github.com/Taxuspt/garmin_mcp/tree/a2ca5fcac34524b83814fe2fcf3d479f8a75983f"><code>a2ca5fc</code></a>). Click a group to expand.</p>
+      <p class="lede">All <strong>166 tools</strong> this connector currently exposes, grouped by area &mdash; straight from the <a href="https://github.com/Taxuspt/garmin_mcp">garmin_mcp</a> source (<a href="https://github.com/Taxuspt/garmin_mcp/tree/2143a4fc2a72cc3185fe6935ca96c7d37fc30298"><code>2143a4f</code></a>). Click a group to expand.</p>
       <div class="tools">
         <details>
           <summary>Activities <span class="count">&middot; 23 tools</span></summary>
@@ -212,7 +212,7 @@
           </dl>
         </details>
         <details>
-          <summary>Health &amp; wellness <span class="count">&middot; 33 tools</span></summary>
+          <summary>Health &amp; wellness <span class="count">&middot; 34 tools</span></summary>
           <dl>
             <dt><code>get_stats</code></dt><dd>Get daily activity stats with curated essential metrics</dd>
             <dt><code>get_stats_range</code></dt><dd>Get lightweight per-day calorie and step totals for a date range.</dd>
@@ -242,6 +242,7 @@
             <dt><code>get_all_day_stress</code></dt><dd>Get all-day stress data</dd>
             <dt><code>get_all_day_events</code></dt><dd>Get daily wellness events data</dd>
             <dt><code>get_lifestyle_logging_data</code></dt><dd>Get lifestyle logging data for a specific date</dd>
+            <dt><code>get_lifestyle_logging_range</code></dt><dd>Get compact lifestyle logging entries for a date range</dd>
             <dt><code>get_weekly_steps</code></dt><dd>Get weekly step data aggregates</dd>
             <dt><code>get_weekly_stress</code></dt><dd>Get weekly stress data aggregates</dd>
             <dt><code>get_weekly_intensity_minutes</code></dt><dd>Get weekly intensity minutes data aggregates</dd>
@@ -305,7 +306,7 @@
           </dl>
         </details>
         <details>
-          <summary>Training &amp; performance <span class="count">&middot; 18 tools</span></summary>
+          <summary>Training &amp; performance <span class="count">&middot; 20 tools</span></summary>
           <dl>
             <dt><code>get_progress_summary_between_dates</code></dt><dd>Get progress summary for a metric between dates</dd>
             <dt><code>get_hill_score</code></dt><dd>Get hill score data between dates</dd>
@@ -315,6 +316,8 @@
             <dt><code>get_fitnessage_data</code></dt><dd>Get fitness age data</dd>
             <dt><code>get_training_status</code></dt><dd>Get training status with curated metrics</dd>
             <dt><code>get_cycling_ftp</code></dt><dd>Get the latest cycling Functional Threshold Power (FTP) data.</dd>
+            <dt><code>get_power_zones</code></dt><dd>Get the user&#x27;s saved power training zones and FTP per sport.</dd>
+            <dt><code>set_power_zones</code></dt><dd>Set the FTP and/or power-zone floors for one sport.</dd>
             <dt><code>get_lactate_threshold</code></dt><dd>Get lactate threshold data</dd>
             <dt><code>request_reload</code></dt><dd>Request reload of epoch data</dd>
             <dt><code>get_training_load_trend</code></dt><dd>Get Garmin&#x27;s daily acute and chronic training load over a date range.</dd>
@@ -328,10 +331,11 @@
           </dl>
         </details>
         <details>
-          <summary>Workouts <span class="count">&middot; 15 tools</span></summary>
+          <summary>Workouts <span class="count">&middot; 16 tools</span></summary>
           <dl>
             <dt><code>get_workouts</code></dt><dd>Get all workouts with curated summary list</dd>
             <dt><code>get_workout_by_id</code></dt><dd>Get detailed information for a specific workout</dd>
+            <dt><code>validate_workout_structure</code></dt><dd>Lint a stored workout without modifying it. Returns JSON issues and step totals.</dd>
             <dt><code>download_workout</code></dt><dd>Download a workout as a FIT file</dd>
             <dt><code>upload_workout</code></dt><dd>Upload a workout from JSON data</dd>
             <dt><code>upload_workouts</code></dt><dd>Upload multiple workouts from JSON data in a single call</dd>
@@ -364,6 +368,13 @@
           </dl>
         </details>
         <details>
+          <summary>ECG <span class="count">&middot; 2 tools</span></summary>
+          <dl>
+            <dt><code>get_ecg_recordings</code></dt><dd>List ECG App recordings (rhythm result, average HR) in a date range</dd>
+            <dt><code>get_ecg_recording</code></dt><dd>Get one ECG App recording: result, recording parameters, optional waveform</dd>
+          </dl>
+        </details>
+        <details>
           <summary>Nutrition <span class="count">&middot; 15 tools</span></summary>
           <dl>
             <dt><code>get_nutrition_daily_food_log</code></dt><dd>Get daily food consumption records for a date</dd>
@@ -384,8 +395,10 @@
           </dl>
         </details>
         <details>
-          <summary>Workout builders <span class="count">&middot; 6 tools</span></summary>
+          <summary>Workout builders <span class="count">&middot; 8 tools</span></summary>
           <dl>
+            <dt><code>preview_cycling_workout</code></dt><dd>Build cycling workout JSON without contacting Garmin or writing anything.</dd>
+            <dt><code>create_swim_workout</code></dt><dd>Create a pool workout using typed SwimmingWorkout validation.</dd>
             <dt><code>create_walk_run_workout</code></dt><dd>Create a walk/run interval workout and upload it to Garmin Connect.</dd>
             <dt><code>create_run_workout</code></dt><dd>Create a continuous run workout and upload it to Garmin Connect.</dd>
             <dt><code>create_run_interval_workout</code></dt><dd>Create a repeat-based interval run workout and upload it to Garmin Connect.</dd>
@@ -405,8 +418,9 @@
           </dl>
         </details>
         <details>
-          <summary>Activity analysis <span class="count">&middot; 5 tools</span></summary>
+          <summary>Activity analysis <span class="count">&middot; 6 tools</span></summary>
           <dl>
+            <dt><code>get_activity_resampled_stream</code></dt><dd>Read time-weighted 5s/30s/60s bins from one original FIT activity.</dd>
             <dt><code>get_activity_fit_messages</code></dt><dd>Retrieve and generically parse an activity&#x27;s original FIT file.</dd>
             <dt><code>get_activity_fit_data</code></dt><dd>Download and parse FIT file for an activity to expose advanced cycling data.</dd>
             <dt><code>get_power_duration_curve</code></dt><dd>Get season-best Power Duration Curve across recent activities.</dd>

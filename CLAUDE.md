@@ -52,7 +52,7 @@ There is no separate lint step configured.
 
 - **Never modify or import `garmin_mcp`.** Interact with it *only* as a black box via its documented CLI entrypoint (`garmin-mcp`) and env vars (`GARMIN_MCP_TRANSPORT`, `GARMIN_MCP_HOST`, `GARMIN_MCP_PORT`, `GARMINTOKENS`, `GARMIN_MCP_STATELESS_HTTP`). No source edits, no importing its internal modules.
 - **Pin `GARMIN_MCP_REF`** to a reviewed commit SHA in production (the `main` default is a floating ref — supply-chain risk). After bumping the pin, run `python scripts/gen_garmin_tools.py` — it regenerates the "All tools" section of `src/missingmcp/templates/garmin.html` from the new ref. If the new worker supports `server/discover` (MCP SDK 2), drop it from `GarminWorkerForward.unsupported_methods` — the gateway answers it with the old SDK's error (`tests/test_stateless_worker.py` compares the two).
-- **The worker lives in its own venv** (`/opt/garmin-mcp` in the image, symlinked onto PATH). `garmin_mcp` pins its own `garminconnect` (0.3.2); in a shared site-packages that pin silently overwrote the gateway's sign-in library (prod ran 0.3.2 until 2026-10-12). Never install `garmin-mcp` into the gateway's environment.
+- **The worker lives in its own venv** (`/opt/garmin-mcp` in the image, symlinked onto PATH). `garmin_mcp` pins its own `garminconnect`; in a shared site-packages that pin silently overwrote the gateway's sign-in library (prod ran 0.3.2 until 2026-10-12). Never install `garmin-mcp` into the gateway's environment.
 - **Python 3.12** (matches the worker's interpreter). All source under `src/missingmcp/`, all tests under `tests/`.
 
 ## Architecture

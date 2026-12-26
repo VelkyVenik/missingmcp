@@ -182,6 +182,25 @@ def test_sign_in_page_coming_back_is_wrong_credentials_not_blocked():
     assert ei.value.page == "GARMIN Authentication Application"
 
 
+@pytest.mark.parametrize("status", [429, 503])
+def test_garmin_token_outage_after_a_good_password_is_not_blocked(monkeypatch, status):
+    # The real library from the token exchange up, so a reworded or rewrapped
+    # error shows up here.
+    from garminconnect import client as gc_client
+
+    monkeypatch.setattr(gc_client.Client, "_di_token_post", lambda *a, **k: MagicMock(
+        status_code=status, ok=False))
+
+    def login(self, *a, **k):
+        self.cs = MagicMock()
+        self.cs.get.side_effect = OSError("down")
+        self._establish_session("ticket")
+    monkeypatch.setattr(gc_client.Client, "login", login)
+    with pytest.raises(garmin_login.GarminLoginError) as ei:
+        garmin_login.start_login("me@x.cz", "pw", sleep=lambda s: None)
+    assert ei.value.reason == "unknown"
+
+
 def test_set_password_page_is_password_reset():
     with patch.object(garmin_login, "Garmin", side_effect=_exhausted("Set Password")):
         with pytest.raises(garmin_login.GarminLoginError) as ei:

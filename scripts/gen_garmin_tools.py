@@ -42,6 +42,7 @@ CATEGORY_NAMES = {
     "workout_builders": "Workout builders",
     "data_management": "Data management",
     "womens_health": "Women's health",
+    "ecg": "ECG",
     "nutrition": "Nutrition",
     "courses": "Courses",
 }
