@@ -54,21 +54,21 @@ class Config:
     posthog_web_host: str         # posthog-js api_host — the managed reverse proxy
     posthog_ui_host: str          # PostHog app host; posthog-js needs it behind a proxy
     posthog_logs: bool            # tee the stdout log stream to PostHog Logs (off by default)
-    # Mail campaigns via Cloudflare Email Sending (mailer.py); disabled unless
-    # the API token, account id and from-address are all set.
-    mail_api_token: str           # Cloudflare token — Account → Email Sending → Edit only
-    mail_account_id: str
+    # Mail campaigns via Postmark (mailer.py); disabled unless
+    # POSTMARK_SERVER_TOKEN and MAIL_FROM are set.
+    postmark_server_token: str
+    postmark_stream: str          # a BROADCAST message stream id
     mail_api_base: str            # tests override
-    mail_from: str                # address on an onboarded sending (sub)domain
+    mail_from: str                # address on a domain verified in Postmark
     mail_from_name: str
     mail_reply_to: str            # replies land here; also the mailto: unsubscribe
-    mail_daily_cap: int           # stay under the provider's daily quota (shared per account)
+    mail_daily_cap: int           # campaign mails per rolling 24h
 
 
 def mail_daily_cap(env: Mapping[str, str]) -> int:
     """MAIL_DAILY_CAP — own helper so scripts/campaign.py reads the same value
-    without the full load_config (which demands GATEWAY_SECRET). A new
-    Cloudflare account starts at 200/day; the default leaves headroom."""
+    without the full config. It is our own pacing: a slow start shows bounces
+    and complaints before the whole list has been mailed."""
     return int(env.get("MAIL_DAILY_CAP", "180"))
 
 
@@ -188,10 +188,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         # 43M+ lines / ~9 GB a month at 2,500 WAU — and PostHog billing hit
         # $120 with a $250 projection. The host journal keeps the logs regardless.
         posthog_logs=_flag(env, "POSTHOG_LOGS", False),
-        mail_api_token=env.get("MAIL_API_TOKEN", "").strip(),
-        mail_account_id=env.get("MAIL_ACCOUNT_ID", "").strip(),
-        mail_api_base=env.get("MAIL_API_BASE",
-                              "https://api.cloudflare.com/client/v4").rstrip("/"),
+        postmark_server_token=env.get("POSTMARK_SERVER_TOKEN", "").strip(),
+        postmark_stream=env.get("POSTMARK_STREAM", "broadcast").strip(),
+        mail_api_base=env.get("MAIL_API_BASE", "https://api.postmarkapp.com").rstrip("/"),
         mail_from=env.get("MAIL_FROM", "").strip(),
         mail_from_name=env.get("MAIL_FROM_NAME", "").strip(),
         mail_reply_to=env.get("MAIL_REPLY_TO", "").strip(),

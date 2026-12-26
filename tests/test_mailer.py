@@ -1,5 +1,5 @@
 """Mail campaigns — audience selection, the send ledger, and the Mailer's
-pacing / error handling. The Cloudflare API is faked at httpx.post; the clock is
+pacing / error handling. The Postmark API is faked at httpx.request; the clock is
 injected, so nothing reads the wall clock."""
 import json
 from datetime import datetime, timezone
@@ -18,7 +18,7 @@ NOW = datetime(2026, 10, 5, 10, 0, tzinfo=timezone.utc).timestamp()
 def _cfg(tmp_path, **env):
     base = {"GATEWAY_SECRET": SECRET, "DATA_DIR": str(tmp_path),
             "DB_PATH": str(tmp_path / "gateway.db"), "PUBLIC_URL": "https://gw.example.com",
-            "MAIL_API_TOKEN": "tok", "MAIL_ACCOUNT_ID": "acc",
+            "POSTMARK_SERVER_TOKEN": "tok",
             "MAIL_FROM": "me@news.example.com", "MAIL_FROM_NAME": "Me",
             "MAIL_REPLY_TO": "me@example.com", "MAIL_DAILY_CAP": "180"}
     base.update(env)
@@ -38,30 +38,35 @@ class _Resp:
         return self._data
 
 
-def _ok(to, bucket="delivered"):
-    return _Resp(200, {"success": True, "errors": [],
-                       "result": {"message_id": f"<{to}>", "delivered": [], "queued": [],
-                                  "permanent_bounces": [], "suppressed_recipients": [],
-                                  bucket: [to]}})
+def _ok(to):
+    return _Resp(200, {"To": to, "MessageID": f"<{to}>", "ErrorCode": 0, "Message": "OK"})
 
 
 @pytest.fixture
 def api(monkeypatch):
     """Records every send; `api.reply` maps a recipient to a response or an
-    exception (default: delivered)."""
+    exception (default: accepted). `api.suppressed` is the stream's list as
+    {address: reason}, or an exception; reads are counted in `api.syncs`."""
     class Api:
-        calls: list[dict] = []
-        reply: dict = {}
+        def __init__(self):
+            self.calls, self.reply, self.suppressed, self.syncs = [], {}, {}, 0
 
-        def post(self, url, json=None, headers=None, timeout=None):
+        def request(self, method, url, json=None, headers=None, timeout=None):
+            if method == "GET":
+                assert url.endswith("/message-streams/broadcast/suppressions/dump")
+                self.syncs += 1
+                if isinstance(self.suppressed, Exception):
+                    raise self.suppressed
+                return _Resp(200, {"Suppressions": [
+                    {"EmailAddress": e, "SuppressionReason": r, "Origin": "Recipient"}
+                    for e, r in self.suppressed.items()]})
             self.calls.append({"url": url, "json": json, "headers": headers})
-            r = self.reply.get(json["to"])
+            r = self.reply.get(json["To"])
             if isinstance(r, Exception):
                 raise r
-            return r or _ok(json["to"])
+            return r or _ok(json["To"])
     a = Api()
-    a.calls, a.reply = [], {}
-    monkeypatch.setattr(mailer.httpx, "post", a.post)
+    monkeypatch.setattr(mailer.httpx, "request", a.request)
     return a
 
 
@@ -97,6 +102,8 @@ def test_audience_orders_by_activity_and_excludes_unsubscribed(tmp_path):
         conn.execute("INSERT INTO tool_usage VALUES ('garmin', ?, ?, 1, ?)", (key, tool, last))
     conn.commit()
     store.add_unsubscribe(conn, "gone@x.com", "manual")
+    store.upsert_account(conn, "car", "driver@x.com", "{}", SECRET)  # car only: never mailed
+    store.upsert_account(conn, "car", "new@x.com", "{}", SECRET)
 
     assert store.campaign_audience(conn, "all") == [
         "new@x.com", "old@x.com", "fan@x.com", "idle@x.com"]
@@ -118,7 +125,7 @@ def test_unsubscribe_drops_pending_sends_only(tmp_path):
 # --- Mailer -----------------------------------------------------------------
 
 def test_disabled_without_mail_config(tmp_path):
-    assert not mailer.Mailer(_cfg(tmp_path, MAIL_API_TOKEN="")).enabled
+    assert not mailer.Mailer(_cfg(tmp_path, POSTMARK_SERVER_TOKEN="")).enabled
     assert mailer.Mailer(_cfg(tmp_path)).enabled
 
 
@@ -127,17 +134,19 @@ def test_run_sends_a_batch_with_footer_and_unsubscribe_headers(tmp_path, api, ca
     cid = _campaign(conn)
     mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
 
-    assert [c["json"]["to"] for c in api.calls] == ["u0@x.com", "u1@x.com"]
+    assert [c["json"]["To"] for c in api.calls] == ["u0@x.com", "u1@x.com"]
     call = api.calls[0]
-    assert call["url"] == "https://api.cloudflare.com/client/v4/accounts/acc/email/sending/send"
-    assert call["headers"] == {"Authorization": "Bearer tok"}
+    assert call["url"] == "https://api.postmarkapp.com/email"
+    assert call["headers"]["X-Postmark-Server-Token"] == "tok"
     body = call["json"]
-    assert body["from"] == {"address": "me@news.example.com", "name": "Me"}
-    assert body["reply_to"] == "me@example.com"
+    assert body["From"] == '"Me" <me@news.example.com>'
+    assert body["ReplyTo"] == "me@example.com"
+    assert body["MessageStream"] == "broadcast"
+    assert body["TrackOpens"] is False and body["TrackLinks"] == "None"
     token = conn.execute("SELECT unsub_token FROM campaign_sends WHERE email='u0@x.com'").fetchone()[0]
     url = f"https://gw.example.com/unsubscribe?t={token}"
-    assert body["text"].startswith("Body text.\n\n--\n") and url in body["text"]
-    assert body["headers"] == {
+    assert body["TextBody"].startswith("Body text.\n\n--\n") and url in body["TextBody"]
+    assert {h["Name"]: h["Value"] for h in body["Headers"]} == {
         "List-Unsubscribe": f"<{url}>, <mailto:me@example.com?subject=unsubscribe>",
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
 
@@ -149,16 +158,52 @@ def test_run_sends_a_batch_with_footer_and_unsubscribe_headers(tmp_path, api, ca
     assert "campaign-done" in events
 
 
-def test_bounce_and_suppressed_are_recorded(tmp_path, api):
-    conn = _db(tmp_path, people=3)
+def test_inactive_recipient_is_recorded_as_suppressed(tmp_path, api):
+    conn = _db(tmp_path, people=2)
     cid = _campaign(conn)
-    api.reply = {"u0@x.com": _ok("u0@x.com", "permanent_bounces"),
-                 "u1@x.com": _ok("u1@x.com", "suppressed_recipients")}
+    api.reply = {"u0@x.com": _err(422, "inactive", 406)}
     mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
     c = store.campaign_counts(conn, cid)
-    assert (c["bounced"], c["suppressed"], c["sent"]) == (1, 1, 1)
-    # bounced counts toward the daily quota, suppressed doesn't
-    assert store.sent_since(conn, "2000-01-01 00:00:00") == 2
+    assert (c["suppressed"], c["sent"]) == (1, 1)
+    assert store.sent_since(conn, "2000-01-01 00:00:00") == 1    # nothing went out to u0@
+
+
+def test_provider_opt_outs_and_complaints_are_never_mailed(tmp_path, api, capsys):
+    conn = _db(tmp_path, people=3)
+    cid = _campaign(conn)
+    api.suppressed = {"U0@x.com": "ManualSuppression", "u1@x.com": "SpamComplaint"}
+    mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
+    assert [c["json"]["To"] for c in api.calls] == ["u2@x.com"]
+    assert store.campaign_counts(conn, cid)["unsubscribed"] == 2
+    assert dict(map(tuple, conn.execute("SELECT email, source FROM unsubscribes"))) == {
+        "u0@x.com": "provider", "u1@x.com": "complaint"}
+    out = _events(capsys)
+    assert next(e for e in out if e["event"] == "campaign-suppressions")["complaint"] == 1
+    assert "u1@x.com" not in json.dumps(out)
+
+
+def test_nothing_is_sent_when_the_suppression_list_cant_be_read(tmp_path, api, capsys):
+    conn = _db(tmp_path, people=2)
+    cid = _campaign(conn)
+    api.suppressed = httpx.ReadTimeout("slow")
+    m = mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW)
+    m.run()
+    assert api.calls == [] and not m.due()
+    assert store.campaign_counts(conn, cid)["pending"] == 2
+    assert "campaign-sync-failed" in [e["event"] for e in _events(capsys)]
+
+
+def test_suppression_list_is_read_every_ten_minutes(tmp_path, api):
+    _campaign(_db(tmp_path, people=40))
+    t = [NOW]
+    m = mailer.Mailer(_cfg(tmp_path), clock=lambda: t[0])
+    m.run()
+    t[0] += 60
+    m.run()
+    assert api.syncs == 1
+    t[0] += mailer.SYNC_EVERY
+    m.run()
+    assert api.syncs == 2
 
 
 def test_batch_size_and_daily_cap(tmp_path, api, capsys):
@@ -183,7 +228,7 @@ def test_batch_size_and_daily_cap(tmp_path, api, capsys):
 
 def test_cap_is_a_rolling_24h_window_not_a_utc_day(tmp_path, api, capsys):
     """Regression: 180 sent late evening + a fresh 'day' after UTC midnight
-    overran Cloudflare's rolling quota (429 throttled until evening)."""
+    went out back to back, over the cap."""
     conn = _db(tmp_path, people=30)
     cid = _campaign(conn)
     evening = datetime(2026, 10, 4, 21, 40, tzinfo=timezone.utc).timestamp()
@@ -203,18 +248,18 @@ def test_cap_is_a_rolling_24h_window_not_a_utc_day(tmp_path, api, capsys):
     assert len(caps) == 1
 
 
-def _err(status, message):
-    return _Resp(status, {"success": False, "errors": [{"code": 1, "message": message}]})
+def _err(status, message, code=10):
+    return _Resp(status, {"ErrorCode": code, "Message": message})
 
 
 def test_recipient_rejection_retries_that_address_only(tmp_path, api, capsys):
     conn = _db(tmp_path, people=3)
     cid = _campaign(conn)
-    api.reply = {"u0@x.com": _err(400, "invalid recipient u0@x.com")}
+    api.reply = {"u0@x.com": _err(422, "invalid recipient u0@x.com", 300)}
     m = mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW)
     m.run()
     # the bad address doesn't hold up the batch, nor the mailer
-    assert [c["json"]["to"] for c in api.calls] == ["u0@x.com", "u1@x.com", "u2@x.com"]
+    assert [c["json"]["To"] for c in api.calls] == ["u0@x.com", "u1@x.com", "u2@x.com"]
     assert m.due()
     row = conn.execute("SELECT status, attempts FROM campaign_sends "
                        "WHERE email='u0@x.com'").fetchone()
@@ -234,11 +279,11 @@ def test_recipient_rejection_retries_that_address_only(tmp_path, api, capsys):
                         ).fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("status", [401, 403, 429])
-def test_account_wide_error_charges_nobody_and_backs_off(tmp_path, api, status):
+@pytest.mark.parametrize("status, code", [(401, 10), (429, 0), (422, 412), (422, 1235)])
+def test_account_wide_error_charges_nobody_and_backs_off(tmp_path, api, status, code):
     conn = _db(tmp_path, people=2)
     cid = _campaign(conn)
-    api.reply = {"u0@x.com": _err(status, "nope")}
+    api.reply = {"u0@x.com": _err(status, "nope", code)}
     t = [NOW]
     m = mailer.Mailer(_cfg(tmp_path), clock=lambda: t[0])
     for _ in range(5):                                    # a long outage...
@@ -288,7 +333,7 @@ def test_recipient_purged_after_the_batch_was_loaded_is_never_mailed(tmp_path, a
         return rows
     monkeypatch.setattr(store, "next_pending", load_then_purge)
     mailer.Mailer(_cfg(tmp_path)).run()
-    assert {c["json"]["to"] for c in api.calls} == {"u0@x.com", "u2@x.com"}
+    assert {c["json"]["To"] for c in api.calls} == {"u0@x.com", "u2@x.com"}
 
 
 def test_unknown_counts_toward_the_daily_cap(tmp_path, api):
@@ -312,7 +357,7 @@ def test_ambiguous_send_parks_as_unknown_and_is_never_resent(tmp_path, api):
     m.run()
     t[0] += mailer.ERROR_BACKOFF
     m.run()
-    assert [c["json"]["to"] for c in api.calls] == ["u0@x.com", "u1@x.com"]
+    assert [c["json"]["To"] for c in api.calls] == ["u0@x.com", "u1@x.com"]
     assert store.unknown_sends(conn, cid) == ["u0@x.com"]
     assert store.get_campaign(conn, "c1")["status"] == "done"   # nothing pending
     assert store.requeue(conn, cid, "unknown") == 1
@@ -336,21 +381,28 @@ def test_crash_mid_send_becomes_unknown(tmp_path, api, capsys):
     assert "campaign-run-failed" in names and "campaign-send-unknown" in names
 
 
-def test_high_bounce_rate_auto_pauses(tmp_path, api, capsys, monkeypatch):
-    monkeypatch.setattr(mailer, "BATCH", 30)
-    conn = _db(tmp_path, people=80)
+@pytest.mark.parametrize("reason, few, many, expected", [
+    ("HardBounce", 3, 4, "bounce-rate"), ("SpamComplaint", 2, 3, "complaints")])
+def test_late_bounces_and_complaints_auto_pause(tmp_path, api, capsys, monkeypatch,
+                                                reason, few, many, expected):
+    monkeypatch.setattr(mailer, "BATCH", 60)
+    conn = _db(tmp_path, people=200)
     cid = _campaign(conn)
-    first = store.campaign_audience(conn, "all")[:4]
-    api.reply = {e: _ok(e, "permanent_bounces") for e in first}
-    m = mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW)
-    m.run()                          # 4/30 bounced: too few sends to judge yet
-    assert store.get_campaign(conn, "c1")["status"] == "active"
-    m.run()                          # 4/60 = 6.7% > 5% → paused
-    assert store.get_campaign(conn, "c1")["status"] == "paused"
-    paused = [e for e in _events(capsys) if e["event"] == "campaign-auto-paused"]
-    assert paused[0]["bounced"] == 4 and paused[0]["attempted"] == 60
+    people = store.campaign_audience(conn, "all")
+    t = [NOW]
+    m = mailer.Mailer(_cfg(tmp_path, MAIL_DAILY_CAP="1000"), clock=lambda: t[0])
+    m.run()                                                 # 60 accepted, none judged yet
+    api.suppressed = dict.fromkeys(people[:few], reason)
+    t[0] += mailer.SYNC_EVERY
     m.run()
-    assert len(api.calls) == 60 and store.campaign_counts(conn, cid)["pending"] == 20
+    assert store.get_campaign(conn, "c1")["status"] == "active" and len(api.calls) == 120
+    api.suppressed = dict.fromkeys(people[:many] if expected == "complaints" else people[:7], reason)
+    t[0] += mailer.SYNC_EVERY
+    m.run()                                                 # paused before the next batch
+    assert store.get_campaign(conn, "c1")["status"] == "paused" and len(api.calls) == 120
+    paused = [e for e in _events(capsys) if e["event"] == "campaign-auto-paused"]
+    assert [p["reason"] for p in paused] == [expected]
+    assert store.campaign_counts(conn, cid)["pending"] == 80
 
 
 def test_no_active_campaign_is_a_no_op(tmp_path, api):
@@ -394,9 +446,9 @@ def test_rich_campaign_sends_each_person_their_own_recap(tmp_path, api):
                                 store.campaign_audience(conn, "all"))
     store.set_campaign_status(conn, cid, "active")
     mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
-    sent = {c["json"]["to"]: c["json"] for c in api.calls}
-    assert "7 times" in sent["u0@x.com"]["text"] and "7 times" in sent["u0@x.com"]["html"]
-    assert "times" not in sent["u1@x.com"]["text"]
+    sent = {c["json"]["To"]: c["json"] for c in api.calls}
+    assert "7 times" in sent["u0@x.com"]["TextBody"] and "7 times" in sent["u0@x.com"]["HtmlBody"]
+    assert "times" not in sent["u1@x.com"]["TextBody"]
     assert store.campaign_counts(conn, cid)["sent"] == 2
 
 
@@ -404,7 +456,7 @@ def test_plain_campaign_has_no_html_part(tmp_path, api):
     conn = _db(tmp_path, people=1)
     _campaign(conn)
     mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
-    assert "html" not in api.calls[0]["json"]
+    assert "HtmlBody" not in api.calls[0]["json"]
 
 
 def test_render_failure_leaves_the_recipient_pending(tmp_path, api, monkeypatch):
