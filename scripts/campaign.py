@@ -9,7 +9,8 @@ Usage:
   python scripts/campaign.py test <slug> --to me@example.com
         # send the rendered mail once to one address (not recorded in the ledger)
   python scripts/campaign.py test <slug> --to me@example.com --sample average
-        # personal recap of a made-up person: beginner | average | all | none
+        # personal recap of a made-up person: beginner | average | all |
+        # new | whoop | car | subscriber
   python scripts/campaign.py start <slug>      # draft|paused → active: the gateway starts sending
   python scripts/campaign.py pause <slug>      # stop after the current batch
   python scripts/campaign.py status [<slug>]   # counts, sent in last 24h, ETA (no addresses)

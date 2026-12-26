@@ -281,7 +281,7 @@ a large list simply spreads over several days.
 python scripts/campaign.py create <slug>                  # snapshot text + enqueue everyone not unsubscribed
 python scripts/campaign.py create <slug> --audience users # or: subscribers
 python scripts/campaign.py test <slug> --to <you>         # one real send, not recorded
-python scripts/campaign.py test <slug> --to <you> --sample average  # a made-up person's recap (beginner|average|all|none)
+python scripts/campaign.py test <slug> --to <you> --sample average  # a made-up person's recap (beginner|average|all|new|whoop|car|subscriber)
 python scripts/campaign.py start <slug>                   # the gateway starts sending
 python scripts/campaign.py pause <slug>
 python scripts/campaign.py status [<slug>]                # counts + sent in last 24h + ETA (no addresses)

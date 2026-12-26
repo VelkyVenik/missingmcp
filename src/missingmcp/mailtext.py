@@ -36,9 +36,8 @@ def _blocks(body: str, person, base: str):
             yield block.strip()
             continue
         card = recap.card(person)
-        if card:
-            yield "Here's your part of it:"
-            yield card
+        yield card.intro
+        yield card
         yield from recap.after_card(person, base, m[1]).split("\n\n")
 
 
@@ -52,8 +51,8 @@ def _plain(text: str) -> str:
 def _card_text(c: recap.Card) -> str:
     rows = "\n".join(f"{'✅' if done else '⬜'} {label}" for done, label in c.rows)
     car = "🏆 Bonus: your car – unlocked!" if c.has_car else "🔒 Bonus: your car"
-    return (f"{c.title.upper()}\n{c.line}\n\n{rows}\n{car}\n\n"
-            f"Your assistant asked missingmcp {_times(c.calls)} for you.")
+    text = f"{c.title.upper()}\n{c.line}\n\n" + (f"{rows}\n{car}" if rows else car)
+    return text + (f"\n\nYour assistant asked missingmcp {_times(c.calls)} for you." if c.calls else "")
 
 
 def _times(n: int) -> str:
@@ -104,12 +103,13 @@ def _card_html(c: recap.Card) -> str:
         + f'<p style="margin:0 0 2px;{_FONT}font-size:26px;font-weight:700;line-height:1.25;'
           f'color:#111111;">{html.escape(c.title)}</p>'
         + _p(html.escape(c.line, quote=False), "0 0 14px")
-        + f'{table} style="margin:0 0 14px;table-layout:fixed;"><tr>{bar}</tr></table>'
-        + f'{table}>{rows}</table>'
+        + (f'{table} style="margin:0 0 14px;table-layout:fixed;"><tr>{bar}</tr></table>'
+           f'{table}>{rows}</table>' if rows else "")
         + f'{table} style="margin:10px 0 0;border-top:1px dashed #b9bbd0;"><tr>'
           f'<td style="padding:10px 0 0;{_FONT}font-size:15px;'
           f'color:{"#222222" if c.has_car else "#6b6e7a"};">{car}</td></tr></table>'
-        + _p(f"Your assistant asked missingmcp <strong>{_times(c.calls)}</strong> for you.", "14px 0 0", 15)
+        + (_p(f"Your assistant asked missingmcp <strong>{_times(c.calls)}</strong> for you.", "14px 0 0", 15)
+           if c.calls else "")
         + "</td></tr></table>")
 
 

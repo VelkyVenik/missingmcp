@@ -37,7 +37,34 @@ def test_load_counts_real_tools_of_that_account_only(tmp_path):
     r = recap.load(conn, "a@x.com")
     assert r.topics == Counter(activities=6, sleep=4)
     assert r.calls == 12 and r.has_car is False
-    assert recap.load(conn, "nobody@x.com") == recap.Recap(Counter(), 0, False)
+    assert recap.load(conn, "nobody@x.com") == recap.Recap()
+
+
+def test_everyone_gets_a_card_about_them(tmp_path):
+    conn = _conn(tmp_path)                                   # a@: garmin, never asked anything
+    store.upsert_account(conn, "whoop", "w@x.com", "{}", SECRET)
+    store.upsert_account(conn, "car", "c@x.com", "{}", SECRET)
+    store.add_subscriber(conn, "s@x.com")
+    conn.execute("UPDATE accounts SET created_at='2026-11-04 09:00:00'")
+    conn.execute("UPDATE subscribers SET created_at='2026-09-12 09:00:00'")
+    conn.execute("INSERT INTO tool_usage VALUES ('whoop','w@x.com','get_recoveries',3,'2026-12-01')")
+    conn.execute("INSERT INTO tool_usage VALUES ('garmin','a@x.com','tools/list',3,'2026-12-01')")
+    conn.commit()
+    for email, kind, line in (("a@x.com", "new", "You connected Garmin on 4 November, but"),
+                              ("w@x.com", "whoop", "You connected WHOOP on 4 November, and"),
+                              ("c@x.com", "car", "one of the first people"),
+                              ("s@x.com", "subscriber", "You signed up for news on 12 September")):
+        r = recap.load(conn, email)
+        assert r.kind == kind
+        text, page = _render(conn, email)
+        assert line in text and line in page
+    assert recap.card(recap.load(conn, "w@x.com")).done == 1
+
+
+def test_only_tools_outside_the_topics(tmp_path):
+    conn = _conn(tmp_path, [("get_stats", 4)])
+    text, _ = _render(conn)
+    assert "all 8 topics are still ahead" in text and "4 times" in text
 
 
 def test_sensitive_tools_belong_to_no_topic():
@@ -102,7 +129,7 @@ def test_real_campaign_renders_for_every_kind_of_person(tmp_path, sample):
     for part in (text, page):
         assert "{{" not in part and "**" not in part and "](" not in part and "Format:" not in part
         assert f"{BASE}/unsubscribe?t=TOK" in part
-        assert ("Here's your part of it" in part) is (sample != "none")
+        assert ("asked missingmcp" in part) is (sample not in ("new", "subscriber"))
     assert "<img" not in page and "## " not in text
 
 

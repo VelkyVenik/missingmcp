@@ -7,7 +7,7 @@ I'm so glad that more than 11,000 of you now use missingmcp every month. Since J
 
 {{recap:news2701}}
 
-## 🚀 What's new since October
+## 🚀 What's new lately
 
 **ChatGPT and Grok.** missingmcp isn't just for Claude, and there are now step-by-step guides for both: [ChatGPT](https://missingmcp.com/garmin/chatgpt?utm_source=news2701) and [Grok](https://missingmcp.com/garmin/grok?utm_source=news2701).
 
