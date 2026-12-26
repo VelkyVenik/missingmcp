@@ -44,6 +44,13 @@ class GarminWorkerForward:
     # ~24 % of all requests and a third of all worker boots (2026-12-26).
     unsupported_methods = frozenset({"server/discover"})
 
+    # Tools that read or write files on the worker's own disk. Upstream is built
+    # for one person on their own computer; here every worker shares one
+    # filesystem, so an export would stay on the server, within reach of another
+    # account's upload_course. Never registered (gen_garmin_tools.py reads this).
+    file_tools = frozenset({"download_activity_file", "download_course_gpx",
+                            "set_fit_download_dir", "upload_course"})
+
     def __init__(self, config):
         self._cfg = config
         # Optional WorkerForward hook — probed with getattr by the proxy.
@@ -52,8 +59,22 @@ class GarminWorkerForward:
     def command(self) -> list[str]:
         return self._cfg.garmin_mcp_cmd
 
+    def _tool_filter_env(self) -> dict[str, str]:
+        """garmin_mcp ignores its denylist when an allowlist is set, so the file
+        tools have to leave an operator's own allowlist too."""
+        def names(var: str) -> set[str]:
+            return {n.strip().lower() for n in os.environ.get(var, "").split(",") if n.strip()}
+
+        env = {"GARMIN_DISABLED_TOOLS":
+               ",".join(sorted(self.file_tools | names("GARMIN_DISABLED_TOOLS")))}
+        if allowed := names("GARMIN_ENABLED_TOOLS"):
+            # Nothing left: "," makes the worker refuse to start, "" would allow all.
+            env["GARMIN_ENABLED_TOOLS"] = ",".join(sorted(allowed - self.file_tools)) or ","
+        return env
+
     def env(self, port: int, workdir: str) -> dict[str, str]:
         return {
+            **self._tool_filter_env(),
             "GARMIN_MCP_TRANSPORT": "streamable-http",
             "GARMIN_MCP_HOST": "127.0.0.1",
             "GARMIN_MCP_PORT": str(port),

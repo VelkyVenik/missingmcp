@@ -35,7 +35,12 @@ def test_garmin_forward_command_comes_from_config():
     assert GarminWorkerForward(CFG).command() == ["uvx", "garmin-mcp"]
 
 
-def test_garmin_forward_env_is_the_documented_contract():
+FILE_TOOLS = "download_activity_file,download_course_gpx,set_fit_download_dir,upload_course"
+
+
+def test_garmin_forward_env_is_the_documented_contract(monkeypatch):
+    monkeypatch.delenv("GARMIN_DISABLED_TOOLS", raising=False)
+    monkeypatch.delenv("GARMIN_ENABLED_TOOLS", raising=False)
     env = GarminWorkerForward(CFG).env(9007, "/data/users/me/tokens")
     assert env == {
         "GARMIN_MCP_TRANSPORT": "streamable-http",
@@ -43,7 +48,21 @@ def test_garmin_forward_env_is_the_documented_contract():
         "GARMIN_MCP_PORT": "9007",
         "GARMINTOKENS": "/data/users/me/tokens",
         "GARMIN_MCP_STATELESS_HTTP": "true",
+        "GARMIN_DISABLED_TOOLS": FILE_TOOLS,
     }
+
+
+@pytest.mark.parametrize("allowed, passed_on", [
+    ("get_sleep_data, Upload_Course", "get_sleep_data"),
+    ("upload_course", ","),   # nothing left: the worker refuses to start
+])
+def test_garmin_file_tools_stay_off_whatever_the_operator_sets(monkeypatch, allowed, passed_on):
+    # The worker ignores its denylist once an allowlist is set.
+    monkeypatch.setenv("GARMIN_ENABLED_TOOLS", allowed)
+    monkeypatch.setenv("GARMIN_DISABLED_TOOLS", "delete_activity")
+    env = GarminWorkerForward(CFG).env(9007, "/w")
+    assert env["GARMIN_ENABLED_TOOLS"] == passed_on
+    assert env["GARMIN_DISABLED_TOOLS"] == "delete_activity," + FILE_TOOLS
 
 
 def test_garmin_forward_stateless_rollback_switch():

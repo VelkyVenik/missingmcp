@@ -55,6 +55,15 @@ def pinned_ref() -> str:
     return m.group(1)
 
 
+def disabled_tools() -> set[str]:
+    """The tools the gateway never lets the worker register (its file_tools)."""
+    src = (ROOT / "src" / "missingmcp" / "adapters" / "garmin" / "__init__.py").read_text()
+    m = re.search(r"^    file_tools = frozenset\((\{.*?\})\)", src, re.M | re.S)
+    if not m:
+        sys.exit("file_tools not found in adapters/garmin/__init__.py")
+    return ast.literal_eval(m.group(1))
+
+
 def clone_at(ref: str, dest: str) -> Path:
     subprocess.run(["git", "clone", "--quiet", REPO_URL, dest], check=True)
     subprocess.run(["git", "-C", dest, "checkout", "--quiet", ref], check=True)
@@ -132,7 +141,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(args.src).expanduser() if args.src else clone_at(ref, tmp)
         pkg = src / "src" / "garmin_mcp"
-        groups = [(m, extract_tools(pkg / f"{m}.py")) for m in module_order(pkg)]
+        off = disabled_tools()
+        groups = [(m, [t for t in extract_tools(pkg / f"{m}.py") if t[0] not in off])
+                  for m in module_order(pkg)]
         groups = [(m, tools) for m, tools in groups if tools]
 
     page = TEMPLATE.read_text()
