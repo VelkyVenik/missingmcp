@@ -1,9 +1,9 @@
-Subject: Your year in missingmcp
+Subject: Your year in MissingMCP.com
 Format: rich
 
 Hi,
 
-I'm so glad that more than 11,000 of you now use missingmcp every month. Since July, it has handled almost 6 million requests from your AI assistants.
+I'm so glad that more than 11,000 of you now use MissingMCP.com every month. Since July, it has handled almost 6 million requests from your AI assistants.
 
 {{recap:news2701}}
 
@@ -11,7 +11,7 @@ I'm so glad that more than 11,000 of you now use missingmcp every month. Since J
 
 **Your car.** Drive a Škoda or a BMW? With the new [beta car connector](https://missingmcp.com/car?utm_source=news2701), your assistant can check every evening if it needs charging.
 
-**ChatGPT and Grok.** missingmcp isn't just for Claude, and there are now step-by-step guides for both: [ChatGPT](https://missingmcp.com/garmin/chatgpt?utm_source=news2701) and [Grok](https://missingmcp.com/garmin/grok?utm_source=news2701).
+**ChatGPT and Grok.** MissingMCP.com isn't just for Claude, and there are now step-by-step guides for both: [ChatGPT](https://missingmcp.com/garmin/chatgpt?utm_source=news2701) and [Grok](https://missingmcp.com/garmin/grok?utm_source=news2701).
 
 **Garmin sign-ins that work.** 9 out of 10 now go through when the password is right. In early October it was about half. If Garmin still turns you away, wait a few minutes and try again.
 
@@ -27,4 +27,4 @@ Is something missing, or not working for you? Just reply, I read everything.
 
 Happy New Year,
 Václav
-[slajs.eu](https://slajs.eu) · [missingmcp.com](https://missingmcp.com/?utm_source=news2701)
+[slajs.eu](https://slajs.eu) · [MissingMCP.com](https://missingmcp.com/?utm_source=news2701)
