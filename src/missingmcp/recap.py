@@ -17,6 +17,9 @@ from .prompts import ASK_FIRST, CAR_CHARGE, CAR_WARM, FAVORITE, TOPICS
 # recap: a typical account's share of calls per topic, and the lines in _standing().
 TYPICAL_SHARE = {"activities": .407, "recovery": .199, "sleep": .143, "plan": .086,
                  "load": .081, "race": .072, "records": .008, "gear": .005}
+# Same snapshot: (top N %, requests it takes). The lower half gets no badge — a mail
+# should not tell anyone they are near the bottom.
+RANKS = ((1, 4510), (5, 1566), (10, 876), (20, 421), (30, 242), (40, 158), (50, 103))
 _MIN_CALLS = 3          # fewer calls than this say nothing about what someone is into
 
 _NEWCOMER_ORDER = ("sleep", "recovery", "activities", "load", "plan", "race", "records", "gear")
@@ -186,10 +189,15 @@ class Card(NamedTuple):
     rows: list[tuple[bool, str]]     # (explored, label), explored first
     has_car: bool
     calls: int                       # 0 → the line is left out
+    badge: str | None = None         # "Top 10% by requests"
 
     @property
     def done(self) -> int:
         return sum(d for d, _ in self.rows)
+
+
+def badge(calls: int) -> str | None:
+    return next((f"Top {pct}% by requests" for pct, least in RANKS if calls >= least), None)
 
 
 def card(r: Recap) -> Card:
@@ -198,10 +206,11 @@ def card(r: Recap) -> Card:
     kind, n = r.kind, len(r.topics)
     if kind == "garmin" and n:
         title, rest = _standing(n)
-        return Card(part, title, f"You've explored {n} of {len(TOPICS)} topics, {rest}", garmin, r.has_car, r.calls)
+        return Card(part, title, f"You've explored {n} of {len(TOPICS)} topics, {rest}", garmin, r.has_car, r.calls,
+                    badge(r.calls))
     if kind == "garmin":             # used, but only tools outside the topics
         return Card(part, "Warming up", f"You've only just started: all {len(TOPICS)} topics are still ahead of you.",
-                    garmin, r.has_car, r.calls)
+                    garmin, r.has_car, r.calls, badge(r.calls))
     if kind == "whoop":
         rows = sorted(((k in r.whoop, label) for k, (label, _) in WHOOP_TOPICS.items()), key=lambda x: not x[0])
         done, on = len(r.whoop), f"You connected WHOOP on {r.since['whoop']}" if "whoop" in r.since else "You use WHOOP"

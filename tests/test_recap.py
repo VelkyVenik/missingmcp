@@ -61,6 +61,17 @@ def test_everyone_gets_a_card_about_them(tmp_path):
     assert recap.card(recap.load(conn, "w@x.com")).done == 1
 
 
+@pytest.mark.parametrize("calls, expected", [
+    (144631, "Top 1% by requests"), (876, "Top 10% by requests"), (875, "Top 20% by requests"),
+    (103, "Top 50% by requests"), (102, None), (1, None)])
+def test_badge_only_for_the_upper_half(tmp_path, calls, expected):
+    assert recap.badge(calls) == expected
+    text, page = _render(_conn(tmp_path, [("get_sleep_data", calls)]))
+    for part in (text, page):
+        assert ("by requests" in part) is (expected is not None)
+        assert expected is None or expected in part
+
+
 def test_only_tools_outside_the_topics(tmp_path):
     conn = _conn(tmp_path, [("get_stats", 4)])
     text, _ = _render(conn)

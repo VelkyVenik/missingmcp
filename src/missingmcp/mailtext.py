@@ -51,7 +51,7 @@ def _plain(text: str) -> str:
 def _card_text(c: recap.Card) -> str:
     rows = "\n".join(f"{'✅' if done else '⬜'} {label}" for done, label in c.rows)
     car = "🏆 Bonus: your car – unlocked!" if c.has_car else "🔒 Bonus: your car"
-    text = f"{c.title.upper()}\n{c.line}\n\n" + (f"{rows}\n{car}" if rows else car)
+    text = (f"🔥 {c.badge}\n\n" if c.badge else "") + f"{c.title.upper()}\n{c.line}\n\n" + (f"{rows}\n{car}" if rows else car)
     return text + (f"\n\nYour assistant asked missingmcp {_times(c.calls)} for you." if c.calls else "")
 
 
@@ -99,7 +99,10 @@ def _card_html(c: recap.Card) -> str:
     return (
         f'{table} style="margin:0 0 24px;background:#f5f5ff;border-radius:12px;"><tr>'
         f'<td style="padding:22px 22px 18px;">'
-        + _p("Your year in missingmcp", "0 0 4px", 13, "#5b5e6b")
+        + _p("Your year in missingmcp", "0 0 8px", 13, "#5b5e6b")
+        + (f'<p style="margin:0 0 10px;"><span style="display:inline-block;padding:5px 12px;'
+           f'background:{_ACCENT};border-radius:999px;{_FONT}font-size:14px;font-weight:700;'
+           f'color:#ffffff;">🔥 {c.badge}</span></p>' if c.badge else "")
         + f'<p style="margin:0 0 2px;{_FONT}font-size:26px;font-weight:700;line-height:1.25;'
           f'color:#111111;">{html.escape(c.title)}</p>'
         + _p(html.escape(c.line, quote=False), "0 0 14px")
