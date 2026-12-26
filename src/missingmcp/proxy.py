@@ -230,14 +230,17 @@ def _unsupported_method_answer(request, forward, body) -> "bytes | None":
         req = json.loads(body)
     except (ValueError, TypeError):
         return None
-    if not isinstance(req, dict) or req.get("method") not in methods:
+    if (not isinstance(req, dict) or not isinstance(req.get("method"), str)
+            or req["method"] not in methods):
         return None
     rid = req.get("id")
-    accept = request.headers.get("accept", "")
+    sid = request.headers.get("mcp-session-id")
+    accept = [a.strip() for a in request.headers.get("accept", "").split(",")]
     if (req.get("jsonrpc") != "2.0" or type(rid) not in (int, str)
             or not isinstance(req.get("params", {}), dict)
-            or not request.headers.get("content-type", "").startswith("application/json")
-            or "application/json" not in accept or "text/event-stream" not in accept):
+            or (sid and not security.validate_session_id(sid))
+            or not all(any(a.startswith(t) for a in accept)
+                       for t in ("application/json", "text/event-stream"))):
         return None
     error = json.dumps({"jsonrpc": "2.0", "id": rid, "error": {
         "code": -32602, "message": "Invalid request parameters", "data": ""}},

@@ -74,9 +74,8 @@ class Gateway:
             return Route("/garmin/mcp", h, methods=[method])
         self.client = TestClient(Starlette(routes=[route(m) for m in ("POST", "GET", "DELETE")]))
 
-    def post(self, owner, payload, sid=None):
-        headers = {"Authorization": f"Bearer tok-{owner}",
-                   "Accept": "application/json, text/event-stream"}
+    def post(self, owner, payload, sid=None, accept="application/json, text/event-stream"):
+        headers = {"Authorization": f"Bearer tok-{owner}", "Accept": accept}
         if sid:
             headers["Mcp-Session-Id"] = sid
         return self.client.post("/garmin/mcp", json=payload, headers=headers)
@@ -204,12 +203,24 @@ def test_server_discover_gets_the_workers_answer_without_a_worker(gateway, monke
     ({"jsonrpc": "2.0", "method": "server/discover"}, 202),     # a notification
     (_discover(id=None), 202),
     (_discover(jsonrpc="1.0"), 400),
+    (_discover(method=["server/discover"]), 400),
+    (_discover(method={}), 400),
     ({"jsonrpc": "2.0", "id": 7, "method": "tools/call",        # a tool of that name
       "params": {"name": "server/discover", "arguments": {}}}, 200),
 ])
 def test_other_shapes_of_server_discover_still_reach_the_worker(gateway, payload, status):
     assert gateway.post("alice", payload).status_code == status
     assert gateway.mgr._workers
+
+
+@pytest.mark.parametrize("gateway", [(True, 1)], indirect=True)
+@pytest.mark.parametrize("headers, status", [
+    ({"sid": "bad id"}, 400),
+    ({"accept": "application/json"}, 406),
+    ({"accept": "application/json, x-text/event-stream"}, 406),
+])
+def test_server_discover_headers_are_still_validated(gateway, headers, status):
+    assert gateway.post("alice", _discover(), **headers).status_code == status
 
 
 @pytest.mark.parametrize("gateway", [(True, 1)], indirect=True)
