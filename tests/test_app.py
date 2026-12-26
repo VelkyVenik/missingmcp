@@ -1,3 +1,4 @@
+import html
 import json
 import re
 from starlette.testclient import TestClient
@@ -111,6 +112,25 @@ def test_garmin_grok_guide_page(tmp_path):
     assert 'href="/garmin/grok"' in c.get("/garmin/chatgpt").text
     assert "<loc>https://gw.example.com/garmin/grok</loc>" in c.get("/sitemap.xml").text
     assert "https://gw.example.com/garmin/grok" in c.get("/llms.txt").text
+
+
+def test_prompts_page(tmp_path):
+    c = _client(tmp_path)
+    r = c.get("/prompts")
+    assert r.status_code == 200
+    assert ('<link rel="canonical" '
+            'href="https://gw.example.com/prompts">') in r.text
+    # Every copy button copies exactly the prompt shown on its card.
+    cards = re.findall(r'data-copy="([^"]*)".*?<p>&ldquo;(.*?)&rdquo;</p>', r.text, re.S)
+    assert len(cards) >= 10
+    for copied, shown in cards:
+        assert html.unescape(copied) == html.unescape(shown).replace("\u2019", "'")
+    assert 'id="fitness"' in r.text and 'id="car"' in r.text
+    assert 'href="/prompts"' in c.get("/").text
+    assert 'href="/prompts#fitness"' in c.get("/garmin").text
+    assert 'href="/prompts#car"' in c.get("/car").text
+    assert "<loc>https://gw.example.com/prompts</loc>" in c.get("/sitemap.xml").text
+    assert "https://gw.example.com/prompts" in c.get("/llms.txt").text
 
 
 def test_unknown_path_serves_home_as_404(tmp_path):
