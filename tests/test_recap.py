@@ -141,6 +141,7 @@ def test_real_campaign_renders_for_every_kind_of_person(tmp_path, sample):
         assert "{{" not in part and "**" not in part and "](" not in part and "Format:" not in part
         assert f"{BASE}/unsubscribe?t=TOK" in part
         assert ("asked missingmcp" in part) is (sample not in ("new", "subscriber"))
+    assert ("unlocked!" in text) is recap.SAMPLES[sample].has_car
     assert "<img" not in page and "## " not in text
 
 

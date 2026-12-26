@@ -50,8 +50,9 @@ def _plain(text: str) -> str:
 
 def _card_text(c: recap.Card) -> str:
     rows = "\n".join(f"{'✅' if done else '⬜'} {label}" for done, label in c.rows)
-    car = "🏆 Bonus: your car – unlocked!" if c.has_car else "🔒 Bonus: your car"
-    text = (f"🔥 {c.badge}\n\n" if c.badge else "") + f"{c.title.upper()}\n{c.line}\n\n" + (f"{rows}\n{car}" if rows else car)
+    if c.has_car:
+        rows = f"{rows}\n🏆 Bonus: your car – unlocked!".strip()
+    text = (f"🔥 {c.badge}\n\n" if c.badge else "") + f"{c.title.upper()}\n{c.line}\n\n" + rows
     return text + (f"\n\nYour assistant asked missingmcp {_times(c.calls)} for you." if c.calls else "")
 
 
@@ -93,8 +94,6 @@ def _card_html(c: recap.Card) -> str:
     rows = "".join(
         f'<tr><td style="padding:4px 0;{_FONT}font-size:15px;color:{"#222222" if done else "#6b6e7a"};">'
         f'{"✅" if done else "⬜"}&nbsp; {html.escape(label)}</td></tr>' for done, label in c.rows)
-    car = ("🏆&nbsp; <strong>Bonus: your car</strong> &ndash; unlocked!" if c.has_car
-           else "🔒&nbsp; <strong>Bonus: your car</strong>")
     table = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"'
     return (
         f'{table} style="margin:0 0 24px;background:#f5f5ff;border-radius:12px;"><tr>'
@@ -108,9 +107,9 @@ def _card_html(c: recap.Card) -> str:
         + _p(html.escape(c.line, quote=False), "0 0 14px")
         + (f'{table} style="margin:0 0 14px;table-layout:fixed;"><tr>{bar}</tr></table>'
            f'{table}>{rows}</table>' if rows else "")
-        + f'{table} style="margin:10px 0 0;border-top:1px dashed #b9bbd0;"><tr>'
-          f'<td style="padding:10px 0 0;{_FONT}font-size:15px;'
-          f'color:{"#222222" if c.has_car else "#6b6e7a"};">{car}</td></tr></table>'
+        + (f'{table} style="margin:10px 0 0;border-top:1px dashed #b9bbd0;"><tr>'
+           f'<td style="padding:10px 0 0;{_FONT}font-size:15px;color:#222222;">🏆&nbsp; '
+           f'<strong>Bonus: your car</strong> &ndash; unlocked!</td></tr></table>' if c.has_car else "")
         + (_p(f"Your assistant asked missingmcp <strong>{_times(c.calls)}</strong> for you.", "14px 0 0", 15)
            if c.calls else "")
         + "</td></tr></table>")
