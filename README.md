@@ -186,12 +186,12 @@ Set via environment (or `.env`). See [`.env.example`](.env.example).
 | `POSTHOG_HOST` | no | `https://eu.i.posthog.com` | Server-side ingestion host (SDK events + OTLP log tee). |
 | `POSTHOG_WEB_HOST` | no | `$POSTHOG_HOST` | posthog-js `api_host` — set it to the managed reverse proxy (e.g. `https://j.missingmcp.com`) for ad-blocker resilience. |
 | `POSTHOG_UI_HOST` | no | `https://eu.posthog.com` | PostHog app host; posthog-js needs it when `POSTHOG_WEB_HOST` is a proxy. |
-| `MAIL_API_TOKEN` | no | — | Cloudflare API token for mail campaigns — scope it to **Account → Email Sending → Edit** only. Campaigns are disabled unless this, `MAIL_ACCOUNT_ID` and `MAIL_FROM` are set. |
-| `MAIL_ACCOUNT_ID` | no | — | Cloudflare account id the sending domain lives in. |
-| `MAIL_FROM` | no | — | Sender address on an onboarded Cloudflare Email Sending (sub)domain, e.g. `you@news.example.com`. |
+| `POSTMARK_SERVER_TOKEN` | no | — | Postmark **server** API token for mail campaigns. Campaigns are disabled unless this and `MAIL_FROM` are set. |
+| `POSTMARK_STREAM` | no | `broadcast` | Id of a **broadcast** message stream on that server (campaigns don't belong in a transactional stream). |
+| `MAIL_FROM` | no | — | Sender address on a domain verified in Postmark, e.g. `you@news.example.com`. |
 | `MAIL_FROM_NAME` | no | — | Sender display name. |
 | `MAIL_REPLY_TO` | no | — | Where replies go; also the `mailto:` target of the `List-Unsubscribe` header. |
-| `MAIL_DAILY_CAP` | no | `180` | Max campaign mails per rolling 24h (Cloudflare's quota window). Keep it under the Cloudflare account's daily quota (200 on a new account, shared by every sending domain). |
+| `MAIL_DAILY_CAP` | no | `180` | Max campaign mails per rolling 24h. Our own pacing: start low, so bounces and complaints show before the whole list is mailed. |
 | `GATEWAY_LOG_FILE` | no | — | If set, tees structured + stdlib logs to this file. |
 | `GATEWAY_LOG_LEVEL` | no | `info` | `debug`\|`info`\|`warning`\|`error`\|`critical`. `debug` is verbose (logs garminconnect/urllib3 internals) — avoid in production. |
 
@@ -271,7 +271,7 @@ python scripts/add_beer.py --email <supporter> --beers 3 --at 2026-07-20  # 3 be
 ```
 
 **Mail campaigns** — one-off announcements to users and newsletter
-subscribers, sent through Cloudflare Email Sending (`MAIL_*` env above). The
+subscribers, sent through a Postmark broadcast stream (`POSTMARK_*` / `MAIL_*` env above). The
 operator creates and starts a campaign; the gateway drains it on its own, a
 batch per minute, at most `MAIL_DAILY_CAP` a day, most active users first —
 a large list simply spreads over several days.
@@ -300,13 +300,20 @@ Every recipient is a row in a send ledger, so nobody gets a campaign twice: a
 send is recorded as `sending` *before* the API call, and a crash or an
 ambiguous API failure (timeout, 5xx) parks it as `unknown` for the operator
 instead of retrying blindly (and counts toward the daily cap). A rejection of
-one address (400/422) retries that address up to 3 times without holding up
+one address (invalid recipient) retries that address up to 3 times without holding up
 the rest; an account-wide error (bad token, quota, rate limit) charges nobody
 and pauses the mailer for 15 min. An address that unsubscribed is dropped
 right before every send, requeues included. Each mail carries an unsubscribe link plus RFC 8058 one-click
 `List-Unsubscribe` headers (`/unsubscribe` — GET only confirms, POST
 unsubscribes); an opt-out is global and drops the address from every campaign.
-A campaign auto-pauses if hard bounces exceed 5% (judged after 50 sends).
+Postmark reports bounces, spam complaints and clicks on its own unsubscribe link
+only later, so the mailer reads the stream's suppression list before sending
+(every 10 min; if it can't, it sends nothing). Opt-outs and complaints become
+global unsubscribes. Postmark adds its own unsubscribe link to a broadcast unless
+its support enables custom unsubscribe handling for the stream; both links work.
+People are told about these mails, and can refuse them, on the sign-in form.
+A campaign auto-pauses if hard bounces exceed 5% (judged after 50 sends), or at 3
+or more spam complaints above 0.1%.
 Progress is reported **only** as log events — `campaign-batch`,
 `campaign-daily-cap`, `campaign-auto-paused`, `campaign-done`,
 `campaign-send-unknown`, `campaign-run-failed` — never by mail.

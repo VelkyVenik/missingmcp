@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS campaign_sends (
 );
 CREATE TABLE IF NOT EXISTS unsubscribes (
     email      TEXT PRIMARY KEY,
-    source     TEXT NOT NULL,               -- link | one-click | manual
+    source     TEXT NOT NULL,               -- link | one-click | manual | signin | provider | complaint
     created_at TEXT DEFAULT (datetime('now'))
 );
 -- Garmin sign-in egresses (adapters/garmin/egress.EgressPool): the escalating
@@ -869,10 +869,13 @@ def campaign_audience(conn, audience: str) -> list[str]:
     calls; never-active accounts and subscriber-only addresses go last.
     `audience` is all | users (account emails) | subscribers. Unsubscribed
     addresses are excluded."""
+    # Car-only accounts are left out: until 2026-12-26 that form promised to
+    # use the typed (and unverified) email for connector news only.
+    users = "SELECT account_key AS email FROM accounts WHERE adapter != 'car'"
     sources = {
-        "users": "SELECT account_key AS email FROM accounts",
+        "users": users,
         "subscribers": "SELECT email FROM subscribers",
-        "all": "SELECT account_key AS email FROM accounts UNION SELECT email FROM subscribers",
+        "all": f"{users} UNION SELECT email FROM subscribers",
     }[audience]
     placeholders = ",".join("?" * len(PROTOCOL_METHODS))
     rows = conn.execute(
@@ -1045,6 +1048,26 @@ def add_unsubscribe(conn, email: str, source: str) -> None:
     conn.execute("UPDATE campaign_sends SET status='unsubscribed', updated_at=datetime('now') "
                  "WHERE email=? AND status IN ('pending', 'unknown', 'failed')", (email,))
     conn.commit()
+
+
+def mark_bounced(conn, campaign_id: int, email: str) -> bool:
+    """A bounce the provider reported after it had accepted the mail."""
+    cur = conn.execute("UPDATE campaign_sends SET status='bounced', updated_at=datetime('now') "
+                       "WHERE campaign_id=? AND email=? AND status='sent'", (campaign_id, email))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def is_unsubscribed(conn, email: str) -> bool:
+    return conn.execute("SELECT 1 FROM unsubscribes WHERE email=?", (email,)).fetchone() is not None
+
+
+def campaign_complaints(conn, campaign_id: int) -> int:
+    """Recipients of this campaign who marked our mail as spam."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM campaign_sends s JOIN unsubscribes u ON u.email = s.email "
+        "WHERE s.campaign_id=? AND s.sent_at IS NOT NULL AND u.source='complaint' "
+        "AND u.created_at >= s.sent_at", (campaign_id,)).fetchone()[0]
 
 
 def email_for_unsub_token(conn, token: str) -> str | None:

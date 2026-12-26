@@ -24,7 +24,7 @@ then the body. A body starting with `Format: rich` goes out as HTML + text
 (markup: src/missingmcp/mailtext.py). The unsubscribe footer is appended automatically.
 
 DB path resolves like status.py: $DB_PATH, $DATA_DIR/gateway.db, /data, ./.localdata.
-`test` also needs the MAIL_* env (present on the gateway service).
+`test` also needs the POSTMARK_* / MAIL_* env (present on the gateway service).
 On hydra (/opt/missingmcp): docker compose exec gateway python3 /app/scripts/campaign.py status
 """
 from __future__ import annotations
@@ -95,7 +95,7 @@ def cmd_test(conn, args):
                                     args.to.strip().lower(), url, recap.SAMPLES.get(args.sample))
     res = mailer.send(cfg, args.to, c["subject"], text,
                       mailer.list_unsubscribe_headers(url, cfg.mail_reply_to), html_body)
-    print(f"test sent: {mailer.classify(res, args.to)} (message_id {res.get('message_id')})")
+    print(f"test sent: {res['status']} (message_id {res['message_id']})")
 
 
 def cmd_start(conn, args):

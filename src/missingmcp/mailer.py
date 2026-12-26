@@ -1,8 +1,8 @@
-"""Operator mail campaigns through Cloudflare Email Sending (REST API).
+"""Operator mail campaigns through Postmark (broadcast message stream).
 
 A campaign is created and started by the operator (scripts/campaign.py); this
 module drains it from the app lifespan loop — a small batch per tick, capped
-per rolling 24h under the provider's quota, so a 3k-recipient announcement goes out
+per rolling 24h, so a 3k-recipient announcement goes out
 over days without anyone babysitting it. Progress is reported only as
 structured log events (campaign-batch / -daily-cap / -auto-paused / -done /
 -send-unknown / -run-failed): operator tooling watches the log stream, nothing
@@ -13,9 +13,15 @@ recipient, `sending` written BEFORE the API call, so a recipient is mailed at
 most once — an interrupted or ambiguous send (timeout, 5xx) parks as `unknown`
 for the operator to decide (scripts/campaign.py requeue-unknown), never an
 automatic re-send. Failures are told apart by whose fault they are: a
-recipient-specific rejection (400/422) costs that recipient an attempt and the
-batch moves on; an account-wide one (bad token, quota, rate limit, outage)
+recipient-specific rejection (invalid address) costs that recipient an attempt
+and the batch moves on; an account-wide one (bad token, quota, rate limit, outage)
 costs nobody anything and pauses the whole mailer for ERROR_BACKOFF.
+
+Postmark accepts a mail first and learns about bounces, spam complaints and its
+own unsubscribe link later. So the stream's suppression list is read before
+sending (every SYNC_EVERY): opt-outs and complaints become our global
+unsubscribes, bounces are counted, and either one can auto-pause the campaign.
+If the list can't be read, nothing is sent.
 
 Same shape as backup.py / report.py: a `Mailer` with enabled/due/run, whose
 run() never raises and works on its own DB connection (it executes in a worker
@@ -33,15 +39,19 @@ from . import mailtext, recap, store
 from .log import log, log_exc, log_warn
 
 BATCH = 10                  # mails per lifespan tick (~60s) — gentle pacing
-QUOTA_WINDOW = 24 * 3600    # provider quota is a rolling 24h window
+QUOTA_WINDOW = 24 * 3600    # MAIL_DAILY_CAP covers a rolling 24h window
 RUN_BUDGET = 30.0           # wall-clock seconds per run — never stall the lifespan loop
 MAX_ATTEMPTS = 3            # recipient-specific rejections before it is marked failed
 ERROR_BACKOFF = 15 * 60     # seconds to pause after an account-wide error or a maybe-sent
 BOUNCE_MIN_ATTEMPTS = 50    # auto-pause guard: only judge after this many sends...
 BOUNCE_MAX_RATE = 0.05      # ...and pause above this hard-bounce rate
+COMPLAINT_MIN = 3           # spam complaints: pause from this many...
+COMPLAINT_MAX_RATE = 0.001  # ...if they are also above this rate
+SYNC_EVERY = 10 * 60        # seconds between reads of the provider's suppression list
 
-# 4xx statuses that are about the account or the request rate, not the recipient
-_ACCOUNT_WIDE_4XX = {401, 403, 408, 409, 429}
+# Postmark ErrorCodes about one recipient; every other one is about the account
+_INVALID_RECIPIENT = 300
+_INACTIVE_RECIPIENT = 406   # on the stream's suppression list — nothing was sent
 _EMAIL_RE = re.compile(r"[^\s<>\"'@,;:]+@[^\s<>\"'@,;:]+")
 _UTC_FMT = "%Y-%m-%d %H:%M:%S"   # matches SQLite datetime('now')
 
@@ -54,10 +64,11 @@ class MailError(Exception):
     unaffected. Neither: an account-wide problem — retry later, charge nobody."""
 
     def __init__(self, message: str, *, maybe_sent: bool = False,
-                 recipient_fault: bool = False):
+                 recipient_fault: bool = False, code: int = 0):
         super().__init__(message)
         self.maybe_sent = maybe_sent
         self.recipient_fault = recipient_fault
+        self.code = code            # Postmark ErrorCode, 0 = none
 
 
 def redact(text: str) -> str:
@@ -99,23 +110,12 @@ def list_unsubscribe_headers(unsub_url: str, reply_to: str) -> dict:
             "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
 
 
-def send(config, to: str, subject: str, text: str, headers: dict | None = None,
-         html_body: str | None = None) -> dict:
-    """Blocking POST of one mail. Returns the API `result` (delivered / queued /
-    permanent_bounces / suppressed_recipients / message_id); raises MailError."""
-    payload = {"to": to, "subject": subject, "text": text,
-               "from": ({"address": config.mail_from, "name": config.mail_from_name}
-                        if config.mail_from_name else config.mail_from)}
-    if config.mail_reply_to:
-        payload["reply_to"] = config.mail_reply_to
-    if html_body:
-        payload["html"] = html_body
-    if headers:
-        payload["headers"] = headers
-    url = f"{config.mail_api_base}/accounts/{config.mail_account_id}/email/sending/send"
+def _call(config, method: str, path: str, **kw) -> dict:
+    """One blocking Postmark call; the JSON body of a success, else MailError."""
     try:
-        r = httpx.post(url, json=payload, timeout=20.0,
-                       headers={"Authorization": f"Bearer {config.mail_api_token}"})
+        r = httpx.request(method, f"{config.mail_api_base}{path}", timeout=20.0,
+                          headers={"Accept": "application/json",
+                                   "X-Postmark-Server-Token": config.postmark_server_token}, **kw)
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise MailError(f"connect: {type(e).__name__}") from e
     except httpx.HTTPError as e:   # timeout / reset after the request left
@@ -125,28 +125,58 @@ def send(config, to: str, subject: str, text: str, headers: dict | None = None,
     try:
         data = r.json()
     except ValueError:
-        raise MailError(f"HTTP {r.status_code}: non-JSON body",
-                        maybe_sent=r.status_code < 400) from None
-    if r.status_code >= 400 or not data.get("success"):
-        errs = "; ".join(f"{e.get('code')}: {e.get('message')}"
-                         for e in data.get("errors") or []) or f"HTTP {r.status_code}"
-        raise MailError(f"HTTP {r.status_code}: {errs}",
-                        recipient_fault=(400 <= r.status_code < 500
-                                         and r.status_code not in _ACCOUNT_WIDE_4XX))
-    return data.get("result") or {}
+        data = None
+    if not isinstance(data, dict):
+        raise MailError(f"HTTP {r.status_code}: unexpected body",
+                        maybe_sent=r.status_code < 400)
+    code = data.get("ErrorCode") or 0
+    if r.status_code >= 400 or code:
+        raise MailError(f"HTTP {r.status_code}: {code}: {data.get('Message')}", code=code,
+                        recipient_fault=code == _INVALID_RECIPIENT)
+    return data
 
 
-def classify(result: dict, to: str) -> str:
-    """Ledger status for one recipient from the API result."""
-    def has(key):
-        return to.lower() in {a.lower() for a in result.get(key) or []}
-    if has("permanent_bounces"):
-        return "bounced"
-    if has("suppressed_recipients"):
-        return "suppressed"
-    if has("delivered") or has("queued"):
-        return "sent"
-    return "unknown"
+def send(config, to: str, subject: str, text: str, headers: dict | None = None,
+         html_body: str | None = None) -> dict:
+    """Blocking send of one mail: {"status": "sent" | "suppressed", "message_id"}.
+    "sent" = accepted; a bounce shows up later (sync_suppressions). Raises MailError."""
+    sender = config.mail_from
+    if config.mail_from_name:
+        name = config.mail_from_name.replace("\\", "").replace('"', "")
+        sender = f'"{name}" <{sender}>'
+    payload = {"From": sender, "To": to, "Subject": subject, "TextBody": text,
+               "MessageStream": config.postmark_stream,
+               "TrackOpens": False, "TrackLinks": "None"}
+    if config.mail_reply_to:
+        payload["ReplyTo"] = config.mail_reply_to
+    if html_body:
+        payload["HtmlBody"] = html_body
+    if headers:
+        payload["Headers"] = [{"Name": k, "Value": v} for k, v in headers.items()]
+    try:
+        data = _call(config, "POST", "/email", json=payload)
+    except MailError as e:
+        if e.code == _INACTIVE_RECIPIENT:
+            return {"status": "suppressed", "message_id": None}
+        raise
+    return {"status": "sent", "message_id": data.get("MessageID")}
+
+
+def sync_suppressions(config, conn, campaign_id: int) -> None:
+    """Bring the stream's whole suppression list into our DB: opt-outs and spam
+    complaints as global unsubscribes, hard bounces onto this campaign's ledger."""
+    data = _call(config, "GET", f"/message-streams/{config.postmark_stream}/suppressions/dump")
+    added = {"provider": 0, "complaint": 0, "bounced": 0}
+    for s in data.get("Suppressions") or []:
+        email = s["EmailAddress"].strip().lower()
+        if s["SuppressionReason"] == "HardBounce":
+            added["bounced"] += store.mark_bounced(conn, campaign_id, email)
+        elif not store.is_unsubscribed(conn, email):
+            source = "complaint" if s["SuppressionReason"] == "SpamComplaint" else "provider"
+            store.add_unsubscribe(conn, email, source)
+            added[source] += 1
+    if any(added.values()):
+        log("campaign-suppressions", **added)
 
 
 def _utc_str(ts: float) -> str:
@@ -173,12 +203,13 @@ class Mailer:
         self._clock = clock
         self._monotonic = monotonic
         self._next_at = 0.0
+        self._synced_at = None     # last successful suppression sync
         self._cap_logged = None    # (campaign slug, when) of the last cap event
 
     @property
     def enabled(self) -> bool:
         c = self._cfg
-        return bool(c.mail_api_token and c.mail_account_id and c.mail_from)
+        return bool(c.postmark_server_token and c.mail_from)
 
     def due(self) -> bool:
         return self._clock() >= self._next_at
@@ -203,9 +234,18 @@ class Mailer:
         if camp is None:
             return
         cid, slug = camp["id"], camp["slug"]
-        # Cloudflare's daily quota is a ROLLING 24h window, not a UTC day — a
-        # calendar-day cap let a late-evening batch plus a post-midnight one
-        # overrun it (429 throttled until the evening batch aged out).
+        if self._synced_at is None or now - self._synced_at >= SYNC_EVERY:
+            try:
+                sync_suppressions(self._cfg, conn, cid)
+            except MailError as e:      # never mail someone who may have opted out
+                log_warn("campaign-sync-failed", campaign=slug, error=redact(str(e)))
+                self._next_at = now + ERROR_BACKOFF
+                return
+            self._synced_at = now
+            if self._auto_pause(conn, cid, slug):
+                return
+        # A ROLLING 24h window, not a UTC day: a calendar-day cap lets a
+        # late-evening batch plus a post-midnight one go out back to back.
         window = _utc_str(now - QUOTA_WINDOW)
         sent_24h = store.sent_since(conn, window)
         room = self._cfg.mail_daily_cap - sent_24h
@@ -257,8 +297,8 @@ class Mailer:
                     tally["retry"] += 1
                 self._next_at = now + ERROR_BACKOFF
                 break
-            status = classify(result, email)
-            store.mark_send(conn, cid, email, status, message_id=result.get("message_id"),
+            status = result["status"]
+            store.mark_send(conn, cid, email, status, message_id=result["message_id"],
                             at=_utc_str(self._clock()))
             tally[status] += 1
 
@@ -275,14 +315,23 @@ class Mailer:
         else:
             log("campaign-batch", **fields)
 
+        self._finish_if_drained(conn, cid, slug, counts)
+
+    def _auto_pause(self, conn, cid, slug) -> bool:
+        counts = store.campaign_counts(conn, cid)
         attempted = counts["sent"] + counts["bounced"]
+        complaints = store.campaign_complaints(conn, cid)
         if (attempted >= BOUNCE_MIN_ATTEMPTS
                 and counts["bounced"] / attempted > BOUNCE_MAX_RATE):
-            store.set_campaign_status(conn, cid, "paused")
-            log_warn("campaign-auto-paused", campaign=slug, reason="bounce-rate",
-                     bounced=counts["bounced"], attempted=attempted)
-            return
-        self._finish_if_drained(conn, cid, slug, counts)
+            reason = "bounce-rate"
+        elif complaints >= COMPLAINT_MIN and complaints / attempted > COMPLAINT_MAX_RATE:
+            reason = "complaints"
+        else:
+            return False
+        store.set_campaign_status(conn, cid, "paused")
+        log_warn("campaign-auto-paused", campaign=slug, reason=reason,
+                 bounced=counts["bounced"], complaints=complaints, attempted=attempted)
+        return True
 
     def _finish_if_drained(self, conn, cid, slug, counts=None) -> None:
         counts = counts or store.campaign_counts(conn, cid)

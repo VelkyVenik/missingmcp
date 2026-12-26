@@ -173,6 +173,18 @@ def _oauth_hidden_fields(params: dict, csrf_token: str) -> str:
     )
 
 
+def _mail_notice(params: dict) -> str:
+    """The mail notice + opt-out on every credential form. People are told and
+    can refuse where we get their address; the box stays unticked by default,
+    keeps its state across re-renders, and rides in `params` through MFA."""
+    checked = " checked" if params.get("mail_optout") else ""
+    return ('      <div class="mail">We&rsquo;ll email you a few times a year about missingmcp: '
+            'your own stats, tips and news. Unsubscribe anytime. '
+            '<a href="/privacy" target="_blank" rel="noopener">Privacy</a>\n'
+            f'        <label><input type="checkbox" name="mail_optout" value="1"{checked}> '
+            'Don&rsquo;t send me these</label></div>')
+
+
 def render_authorize(params: dict, csrf_token: str, config, adapter, error: str = "") -> HTMLResponse:
     body = _fill(_authorize_page(adapter, config), {
         "AUTHORIZE_ACTION": f"/{adapter.name}/oauth/authorize",
@@ -180,7 +192,8 @@ def render_authorize(params: dict, csrf_token: str, config, adapter, error: str 
     }, error)
     # after _fill: the fragment is HTML (must not be escaped) and its escaped
     # values must not be re-scanned for placeholders
-    body = body.replace("{OAUTH_FIELDS}", _oauth_hidden_fields(params, csrf_token))
+    body = (body.replace("{MAIL_NOTICE}", _mail_notice(params))
+            .replace("{OAUTH_FIELDS}", _oauth_hidden_fields(params, csrf_token)))
     return HTMLResponse(body)
 
 
@@ -192,7 +205,9 @@ def _signin_url(adapter, params: dict) -> str:
 
 
 def _oauth_params_from(source) -> dict:
+    optout = {"mail_optout": "1"} if source.get("mail_optout") else {}
     return {
+        **optout,
         "client_id": source.get("client_id", ""),
         "redirect_uri": source.get("redirect_uri", ""),
         "state": source.get("state", ""),
@@ -293,6 +308,10 @@ def _finish(conn, config, params: dict, blob: str, adapter, account_key: str,
         log_warn("account-subject-changed", adapter=adapter_name, account=account_key,
                  tokens_revoked=tokens, codes_revoked=codes)
     store.upsert_account(conn, adapter_name, account_key, blob, config.gateway_secret)
+    if params.get("mail_optout"):
+        # opt-out only: an unticked box never re-subscribes anyone
+        store.add_unsubscribe(conn, account_key, "signin")
+        log("unsubscribe", source="signin")  # never the address
     # The campaign outcome event + the web↔account stitch (spec tickets 03/05):
     # the browser's posthog-js cookie rides on this authorize request because
     # the form pages share the landing pages' domain.
