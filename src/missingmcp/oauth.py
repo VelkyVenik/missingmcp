@@ -181,7 +181,7 @@ def _mail_notice(params: dict) -> str:
     checked = "" if params.get("mail_optout") else " checked"
     return ('      <div class="mail"><input type="hidden" name="mail_choice" value="1">\n'
             f'        <label><input type="checkbox" name="mail_ok" value="1"{checked}> '
-            '<span>Email me a few times a year: my own stats, tips and news about missingmcp</span></label>\n'
+            '<span>Email me a few times a year: my own stats, tips and news about MissingMCP.com</span></label>\n'
             '        Untick if you don&rsquo;t want these. You can also unsubscribe anytime. '
             '<a href="/privacy" target="_blank" rel="noopener">Privacy</a></div>')
 

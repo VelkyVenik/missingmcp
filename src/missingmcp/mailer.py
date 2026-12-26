@@ -84,7 +84,7 @@ def redact(text: str) -> str:
 def render_text(body: str) -> str:
     """Campaign body + the unsubscribe footer (plain text)."""
     return (f"{body.rstrip()}\n\n--\n"
-            "You're getting this because you signed up at MissingMCP (missingmcp.com).\n"
+            "You're getting this because you signed up at MissingMCP.com.\n"
             f"Unsubscribe: {UNSUBSCRIBE}\n")
 
 
@@ -96,7 +96,7 @@ def render(conn, public_url: str, subject: str, body: str, email: str,
         return render_text(body), None
     if person is None and mailtext.needs_recap(body):
         person = recap.load(conn, email)
-    footer = ("You're getting this because you signed up at MissingMCP (missingmcp.com). "
+    footer = ("You're getting this because you signed up at MissingMCP.com. "
               f'<a href="{UNSUBSCRIBE}" style="color:#777777;">Unsubscribe</a>')
     return (render_text(mailtext.to_text(body, person, public_url)),
             mailtext.to_html(body, person, public_url, subject, footer))

@@ -53,7 +53,7 @@ def _card_text(c: recap.Card) -> str:
     if c.has_car:
         rows = f"{rows}\n🏆 Bonus: your car – unlocked!".strip()
     text = (f"🔥 {c.badge}\n\n" if c.badge else "") + f"{c.title.upper()}\n{c.line}\n\n" + rows
-    return text + (f"\n\nYour assistant asked missingmcp {_times(c.calls)} for you." if c.calls else "")
+    return text + (f"\n\nYour assistant asked MissingMCP.com {_times(c.calls)} for you." if c.calls else "")
 
 
 def _times(n: int) -> str:
@@ -110,7 +110,7 @@ def _card_html(c: recap.Card) -> str:
         + (f'{table} style="margin:10px 0 0;border-top:1px dashed #b9bbd0;"><tr>'
            f'<td style="padding:10px 0 0;{_FONT}font-size:15px;color:#222222;">🏆&nbsp; '
            f'<strong>Bonus: your car</strong> &ndash; unlocked!</td></tr></table>' if c.has_car else "")
-        + (_p(f"Your assistant asked missingmcp <strong>{_times(c.calls)}</strong> for you.", "14px 0 0", 15)
+        + (_p(f"Your assistant asked MissingMCP.com <strong>{_times(c.calls)}</strong> for you.", "14px 0 0", 15)
            if c.calls else "")
         + "</td></tr></table>")
 

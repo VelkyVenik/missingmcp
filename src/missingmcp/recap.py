@@ -1,4 +1,4 @@
-"""The personal "your year in missingmcp" block of a campaign mail.
+"""The personal "your year in MissingMCP.com" block of a campaign mail.
 
 Built from one account's `tool_usage` counters only (tool name + call count, see the
 privacy page) — never from Garmin data, which the gateway doesn't have. Tools map to
@@ -257,7 +257,7 @@ def _next_step(r: Recap, base: str, utm: str) -> list[str]:
     topic = next_topic(r.topics)
     if topic is None:
         return ["## 💡 Nothing left to discover? Almost.",
-                "You know missingmcp better than nearly anyone. So tell me: what's the best thing you've "
+                "You know MissingMCP.com better than nearly anyone. So tell me: what's the best thing you've "
                 f"asked it? Just reply. With your OK, I'll add it to the [prompts page]({page}) for everyone.", *favorite]
     intro, prompt = advice(topic, leading_topic(r.topics))
     label = TOPICS[topic].label
