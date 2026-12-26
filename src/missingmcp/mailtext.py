@@ -98,7 +98,7 @@ def _card_html(c: recap.Card) -> str:
     return (
         f'{table} style="margin:0 0 24px;background:#f5f5ff;border-radius:12px;"><tr>'
         f'<td style="padding:22px 22px 18px;">'
-        + _p("Your year in missingmcp", "0 0 8px", 13, "#5b5e6b")
+        + _p("Your year in MissingMCP.com", "0 0 8px", 13, "#5b5e6b")
         + (f'<p style="margin:0 0 10px;"><span style="display:inline-block;padding:5px 12px;'
            f'background:{_ACCENT};border-radius:999px;{_FONT}font-size:14px;font-weight:700;'
            f'color:#ffffff;">🔥 {c.badge}</span></p>' if c.badge else "")
