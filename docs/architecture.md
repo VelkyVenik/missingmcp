@@ -228,7 +228,9 @@ strategy dispatch via `is_remote` / `is_local`:
 - **local** — 405s on GET/DELETE (stateless, no sessions) and calls
   `forward.handle(conn, account_key, blob, body)` in-process, mapping
   `SessionExpired` to a re-auth 401 (event `local-forward-auth-stale`)
-- **worker** — calls `ensure_worker`; every failure except `WorkerSpawnBusy`
+- **worker** — methods the worker is known to reject (`forward.unsupported_methods`;
+  garmin: `server/discover`) get the worker's own error from the proxy, without a
+  boot. The rest calls `ensure_worker`; every failure except `WorkerSpawnBusy`
   (503, see `workers.py`) becomes a re-auth 401, but
   they are logged apart, because only some of them are routine. Stale stored
   credentials (`WorkerCredentialsRejected` → `worker-forward-auth-stale`, info;

@@ -39,6 +39,11 @@ class GarminWorkerForward:
     heavy_tools = frozenset({"get_activity_fit_data", "get_activity_fit_messages",
                              "get_power_duration_curve"})
 
+    # Optional WorkerForward hook — probed with getattr by the proxy. Newer
+    # clients open with server/discover, which the worker's SDK (mcp<2) rejects:
+    # ~24 % of all requests and a third of all worker boots (2026-12-26).
+    unsupported_methods = frozenset({"server/discover"})
+
     def __init__(self, config):
         self._cfg = config
         # Optional WorkerForward hook — probed with getattr by the proxy.

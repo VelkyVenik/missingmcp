@@ -66,7 +66,11 @@ class WorkerForward(Protocol):
     Streamable HTTP without MCP sessions. The proxy then answers GET/DELETE
     with 405 itself, like the local strategy: a stateless worker has nothing to
     push on a GET listen stream (it would only hold the worker busy until the
-    edge cuts it) and no session for DELETE to end."""
+    edge cuts it) and no session for DELETE to end.
+
+    A third, ``unsupported_methods: frozenset[str]``, names JSON-RPC methods the
+    worker is known to reject. For a stateless worker the proxy sends that same
+    error itself instead of booting a worker to say no."""
 
     def command(self) -> list[str]: ...
     def env(self, port: int, workdir: str) -> dict[str, str]: ...
