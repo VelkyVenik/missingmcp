@@ -23,7 +23,7 @@
           <li>Your sign-in identifier for the connected service (the account email) &mdash; also used to send occasional service announcements (e.g. a fix that affects your connection). Every email has a one-click unsubscribe.</li>
           <li>Encrypted credentials for the connected service &mdash; <strong>AES-256-GCM</strong> at rest. For WHOOP: read-only OAuth tokens issued by WHOOP (your WHOOP password is never entered here). For Garmin: session tokens (your password is used once to sign in and never stored).</li>
           <li>SHA-256 hashes of the gateway&rsquo;s own access tokens &mdash; never the tokens themselves.</li>
-          <li>Per-account tool-usage counters: tool name, call count, and last-used timestamp &mdash; never tool arguments or results.</li>
+          <li>Per-account tool-usage counters: tool name, call count, and last-used timestamp &mdash; never tool arguments or results. An occasional email may show you a summary of your own counters.</li>
           <li>If you opted in on the home page while that form was offered: your <strong>email address</strong> (for MissingMCP news, like new connectors and important service changes) and any connector suggestion you sent. Never used for anything else.</li>
         </ul>
       </div>
@@ -34,7 +34,7 @@
     <div class="wrap">
       <h2 class="sec-h">What we never store</h2>
       <div class="prose">
-        <p>Your health, fitness or activity data. It passes through on demand between the connected service and your Claude client and is not written to disk. No ads, no third-party trackers, no cookies.</p>
+        <p>Your health, fitness or activity data. It passes through on demand between the connected service and your Claude client and is not written to disk. No ads.</p>
       </div>
     </div>
   </section>
@@ -43,7 +43,9 @@
     <div class="wrap">
       <h2 class="sec-h">Sharing &amp; logs</h2>
       <div class="prose">
-        <p>Data flows only between your Claude client and the connected service, and only when you ask Claude a question &mdash; connecting an account is your explicit consent for that flow. Nothing is sold or shared with any other party. Emails from MissingMCP go out through Cloudflare Email Service, which processes your address only to deliver them. Operational logs (kept on the gateway&rsquo;s own server at Hetzner in the EU) record account email, tool names, and timings for monitoring &mdash; never token values, never your data.</p>
+        <p>Data flows only between your Claude client and the connected service, and only when you ask Claude a question &mdash; connecting an account is your explicit consent for that flow. Nothing is sold.</p>
+        <p>To see how the service is used, we use PostHog (hosted in the EU): page visits on this website, sign-ins and connected accounts, which are linked to your account email, and how often each tool is used, which isn&rsquo;t. It sets a cookie in your browser. It never gets your questions, your health data or your passwords.</p>
+        <p>Emails from MissingMCP go out through Cloudflare Email Service, which processes your address only to deliver them. Operational logs (kept on the gateway&rsquo;s own server at Hetzner in the EU) record account email, tool names, and timings for monitoring &mdash; never token values, never your data.</p>
       </div>
     </div>
   </section>

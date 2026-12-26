@@ -125,7 +125,9 @@ def test_prompts_page(tmp_path):
     assert len(cards) >= 10
     for copied, shown in cards:
         assert html.unescape(copied) == html.unescape(shown).replace("\u2019", "'")
-    assert 'id="fitness"' in r.text and 'id="car"' in r.text
+    assert "{PROMPT" not in r.text
+    for anchor in re.findall(r'class="chip" href="#([^"]+)"', r.text) + ["fitness"]:
+        assert f'id="{anchor}"' in r.text
     assert 'href="/prompts"' in c.get("/").text
     assert 'href="/prompts#fitness"' in c.get("/garmin").text
     assert 'href="/prompts#car"' in c.get("/car").text

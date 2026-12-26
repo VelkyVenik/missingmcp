@@ -1,0 +1,28 @@
+Subject: Your year in missingmcp
+Format: rich
+
+Hi,
+
+I'm so glad that more than 11,000 of you now use missingmcp every month. Since July, it has handled almost 6 million requests from your AI assistants.
+
+{{recap:news2701}}
+
+## 🚀 What's new lately
+
+**ChatGPT and Grok.** missingmcp isn't just for Claude, and there are now step-by-step guides for both: [ChatGPT](https://missingmcp.com/garmin/chatgpt?utm_source=news2701) and [Grok](https://missingmcp.com/garmin/grok?utm_source=news2701).
+
+**Garmin sign-ins that work.** 9 out of 10 now go through when the password is right. In early October it was about half. If Garmin still turns you away, wait a few minutes and try again.
+
+**No more signing in every 90 days.** You now stay connected as long as you keep using it. If you connected before 23 December, you'll be asked to sign in one more time.
+
+**99.96% uptime** since late October, checked every minute.
+
+## 🍺 Thank you for the beers
+
+99 of you have bought me a beer, 186 beers in total. You keep the server running, and I really appreciate it. If you'd like to join them, [here's how](https://buymeacoffee.com/venik).
+
+Is something missing, or not working for you? Just reply, I read everything.
+
+Happy New Year,
+Václav
+[slajs.eu](https://slajs.eu) · [missingmcp.com](https://missingmcp.com/?utm_source=news2701)

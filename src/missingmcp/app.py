@@ -11,7 +11,7 @@ from starlette.applications import Starlette
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.middleware.base import BaseHTTPMiddleware
-from . import backup, mailer, store, oauth, pages, proxy, security, telemetry, usage
+from . import backup, mailer, store, oauth, pages, prompts, proxy, security, telemetry, usage
 from .config import load_config, Config
 from .gate import HeavyCallGate
 from .workers import WorkerManager
@@ -223,7 +223,9 @@ def build_app(config: Config) -> Starlette:
         "Ready-to-copy prompts for Claude, ChatGPT and Grok: training plans, sleep "
         "and recovery with your fitness data, charging and heating with your car.",
         path="/prompts",
-        social_desc="Ready-to-copy prompts for your fitness data and your car.")
+        social_desc="Ready-to-copy prompts for your fitness data and your car.",
+    ).replace("{PROMPT_NAV}", prompts.nav_html()).replace(
+        "{PROMPT_SECTIONS}", prompts.sections_html())
 
     async def prompts_view(request):
         return HTMLResponse(prompts_page)
