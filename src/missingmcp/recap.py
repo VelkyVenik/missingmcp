@@ -201,7 +201,7 @@ def badge(calls: int) -> str | None:
 
 
 def card(r: Recap) -> Card:
-    part, here = "Here's your part of it:", "And this is where you are:"
+    part, here = "And this is your part:", "And this is where you are:"
     garmin = sorted(((k in r.topics, t.label) for k, t in TOPICS.items()), key=lambda x: not x[0])
     kind, n = r.kind, len(r.topics)
     if kind == "garmin" and n:
