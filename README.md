@@ -281,6 +281,7 @@ a large list simply spreads over several days.
 python scripts/campaign.py create <slug>                  # snapshot text + enqueue everyone not unsubscribed
 python scripts/campaign.py create <slug> --audience users # or: subscribers
 python scripts/campaign.py test <slug> --to <you>         # one real send, not recorded
+python scripts/campaign.py test <slug> --to <you> --sample average  # a made-up person's recap (beginner|average|all|none)
 python scripts/campaign.py start <slug>                   # the gateway starts sending
 python scripts/campaign.py pause <slug>
 python scripts/campaign.py status [<slug>]                # counts + sent in last 24h + ETA (no addresses)
@@ -289,6 +290,11 @@ python scripts/campaign.py requeue-unknown <slug>         # decided to send thos
 python scripts/campaign.py requeue-failed <slug>          # retry the failed ones (attempts reset)
 python scripts/campaign.py unsubscribe <email>            # manual opt-out (e.g. from a reply)
 ```
+
+A body starting with `Format: rich` goes out as HTML plus a text part, from one small
+markup (`src/missingmcp/mailtext.py`); `{{recap:<utm_source>}}` in it becomes the
+recipient's own usage recap (`src/missingmcp/recap.py`; its population numbers are a
+dated snapshot, refresh them before reuse). Any other body is sent as plain text.
 
 Every recipient is a row in a send ledger, so nobody gets a campaign twice: a
 send is recorded as `sending` *before* the API call, and a crash or an

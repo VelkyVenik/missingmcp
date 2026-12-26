@@ -1,175 +1,18 @@
-<!-- Prompt collection for people who are already connected (linked from the
-     newsletter and from the tips on /garmin and /car). Written for any client, so no
-     Claude/ChatGPT/Grok-specific wording. The copy buttons carry the prompt in
-     data-copy (static/site.js): keep it identical to the visible text. -->
+<!-- Prompt collection for people who are already connected (linked from mails, the
+     home page and the tips on /garmin and /car). The prompts themselves live in
+     prompts.py, shared with the recap mail. Written for any client. -->
   <div class="page-hero">
     <div class="wrap">
       <h1>What to <span class="hl">ask</span>.</h1>
       <p>Copy one, paste it into Claude, ChatGPT or Grok, and change it to fit you.</p>
-      <div class="cta-row">
-        <a class="btn" href="#fitness">Fitness</a>
-        <a class="btn" href="#car">Your car</a>
+      <div class="chips" id="fitness">
+{PROMPT_NAV}
       </div>
     </div>
   </div>
 
 
-  <section id="fitness">
-    <div class="wrap">
-      <h2 class="sec-h">Fitness &middot; Start here</h2>
-      <p class="lede">New to this? Copy one of these and see what comes back.</p>
-      <div class="cards">
-        <div class="card">
-          <h3>Weekly review<button class="copy" type="button" data-copy="Summarize my training week: volume, intensity, sleep, and how my body handled the load. What should I change next week?" title="Copy prompt" aria-label="Copy prompt: Weekly review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Summarize my training week: volume, intensity, sleep, and how my body handled the load. What should I change next week?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Why am I tired?<button class="copy" type="button" data-copy="I feel tired today. Look at my sleep, HRV, resting heart rate and training load from the last 10 days. What stands out?" title="Copy prompt" aria-label="Copy prompt: Why am I tired?"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;I feel tired today. Look at my sleep, HRV, resting heart rate and training load from the last 10 days. What stands out?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Train or rest?<button class="copy" type="button" data-copy="Look at my training readiness and last night&#x27;s sleep. Should I do a hard workout today, take it easy, or rest?" title="Copy prompt" aria-label="Copy prompt: Train or rest?"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Look at my training readiness and last night&rsquo;s sleep. Should I do a hard workout today, take it easy, or rest?&rdquo;</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="plan">
-    <div class="wrap">
-      <h2 class="sec-h">Fitness &middot; Plan your training</h2>
-      <p class="lede">Your assistant can also write workouts and put them in your Garmin calendar, ready to sync to your watch.</p>
-      <div class="cards">
-        <div class="card">
-          <h3>A week of runs<button class="copy" type="button" data-copy="Build me a 3-run week based on my recent training load. Show me the plan first, and once I say yes, schedule the workouts in my Garmin calendar." title="Copy prompt" aria-label="Copy prompt: A week of runs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Build me a 3-run week based on my recent training load. Show me the plan first, and once I say yes, schedule the workouts in my Garmin calendar.&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Race plan<button class="copy" type="button" data-copy="I&#x27;m running a half marathon in 10 weeks. Based on my last two months of training, suggest a realistic goal time and plan the first two weeks." title="Copy prompt" aria-label="Copy prompt: Race plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;I&rsquo;m running a half marathon in 10 weeks. Based on my last two months of training, suggest a realistic goal time and plan the first two weeks.&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Life got in the way<button class="copy" type="button" data-copy="I can&#x27;t train on Thursday. Look at my scheduled workouts and suggest how to move this week around. Ask me before you change anything." title="Copy prompt" aria-label="Copy prompt: Life got in the way"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;I can&rsquo;t train on Thursday. Look at my scheduled workouts and suggest how to move this week around. Ask me before you change anything.&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Strength session<button class="copy" type="button" data-copy="Create a 40-minute strength workout for runners with just dumbbells, and add it to my calendar for Wednesday." title="Copy prompt" aria-label="Copy prompt: Strength session"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Create a 40-minute strength workout for runners with just dumbbells, and add it to my calendar for Wednesday.&rdquo;</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="activities">
-    <div class="wrap">
-      <h2 class="sec-h">Fitness &middot; Understand your workouts</h2>
-      <p class="lede">Splits, heart rate zones, weather: ask what&rsquo;s behind the numbers.</p>
-      <div class="cards">
-        <div class="card">
-          <h3>Compare long runs<button class="copy" type="button" data-copy="Compare my last three long runs: pace, heart rate and splits. Am I getting fitter, or just running harder?" title="Copy prompt" aria-label="Copy prompt: Compare long runs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Compare my last three long runs: pace, heart rate and splits. Am I getting fitter, or just running harder?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Easy enough?<button class="copy" type="button" data-copy="Look at my easy runs from the last month. How much time did I really spend in low heart rate zones?" title="Copy prompt" aria-label="Copy prompt: Easy enough?"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Look at my easy runs from the last month. How much time did I really spend in low heart rate zones?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>What slowed me down?<button class="copy" type="button" data-copy="Go through the splits, heart rate and weather of my last run. Where did I slow down, and why?" title="Copy prompt" aria-label="Copy prompt: What slowed me down?"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Go through the splits, heart rate and weather of my last run. Where did I slow down, and why?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Race predictions<button class="copy" type="button" data-copy="What are my current race predictions, and how has my VO2 max changed over the last three months?" title="Copy prompt" aria-label="Copy prompt: Race predictions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;What are my current race predictions, and how has my VO2 max changed over the last three months?&rdquo;</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="sleep">
-    <div class="wrap">
-      <h2 class="sec-h">Fitness &middot; Sleep and recovery</h2>
-      <p class="lede">The patterns are hard to see one night at a time.</p>
-      <div class="cards">
-        <div class="card">
-          <h3>Sleep detective<button class="copy" type="button" data-copy="Look at my last month. What do my worst nights of sleep have in common: late workouts, stress, anything else?" title="Copy prompt" aria-label="Copy prompt: Sleep detective"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Look at my last month. What do my worst nights of sleep have in common: late workouts, stress, anything else?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>HRV trend<button class="copy" type="button" data-copy="Show me my HRV and resting heart rate over the last 6 weeks. Which weeks was I recovering well, and what was I doing then?" title="Copy prompt" aria-label="Copy prompt: HRV trend"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Show me my HRV and resting heart rate over the last 6 weeks. Which weeks was I recovering well, and what was I doing then?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Best training days<button class="copy" type="button" data-copy="Compare how I slept before my best and my worst workouts in the last two months." title="Copy prompt" aria-label="Copy prompt: Best training days"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Compare how I slept before my best and my worst workouts in the last two months.&rdquo;</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="everyday">
-    <div class="wrap">
-      <h2 class="sec-h">Fitness &middot; Everyday things</h2>
-      <p class="lede">Not everything has to be about training.</p>
-      <div class="cards">
-        <div class="card">
-          <h3>Log a meal<button class="copy" type="button" data-copy="Log my lunch in Garmin: chicken with rice, about 650 calories. Estimate the protein, carbs and fat." title="Copy prompt" aria-label="Copy prompt: Log a meal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Log my lunch in Garmin: chicken with rice, about 650 calories. Estimate the protein, carbs and fat.&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Shoes<button class="copy" type="button" data-copy="Which shoes did I use for my runs in the last month, and how far did I run in each pair?" title="Copy prompt" aria-label="Copy prompt: Shoes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Which shoes did I use for my runs in the last month, and how far did I run in each pair?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Month in numbers<button class="copy" type="button" data-copy="Give me my month in numbers: workouts, distance, time, average sleep and steps. Compare it with the month before." title="Copy prompt" aria-label="Copy prompt: Month in numbers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Give me my month in numbers: workouts, distance, time, average sleep and steps. Compare it with the month before.&rdquo;</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="car">
-    <div class="wrap">
-      <h2 class="sec-h">Your car &middot; On a schedule</h2>
-      <p class="lede">Set these up once as a scheduled task in your AI app, and your assistant keeps an eye on the car for you.</p>
-      <div class="cards">
-        <div class="card">
-          <h3>Never forget to charge<button class="copy" type="button" data-copy="Every evening at 8 pm, check my car&#x27;s battery. If it&#x27;s below 50%, let me know so I can plug it in. Otherwise don&#x27;t message me." title="Copy prompt" aria-label="Copy prompt: Never forget to charge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Every evening at 8 pm, check my car&rsquo;s battery. If it&rsquo;s below 50%, let me know so I can plug it in. Otherwise don&rsquo;t message me.&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Warm car on cold mornings<button class="copy" type="button" data-copy="Every weekday at 6:45 am, check the weather in [your town]. If it&#x27;s below 5 °C outside, warm my car to 21 °C and tell me." title="Copy prompt" aria-label="Copy prompt: Warm car on cold mornings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Every weekday at 6:45 am, check the weather in [your town]. If it&rsquo;s below 5 °C outside, warm my car to 21 °C and tell me.&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Locked for the night<button class="copy" type="button" data-copy="Every night at 10 pm, check that my car is locked and the windows are closed. Only message me if something is open." title="Copy prompt" aria-label="Copy prompt: Locked for the night"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Every night at 10 pm, check that my car is locked and the windows are closed. Only message me if something is open.&rdquo;</p>
-        </div>
-      </div>
-      <div class="note"><strong>Good to know:</strong> warming the car and setting the charge limit work with Škoda; BMW only lets your assistant read. The car doesn&rsquo;t report the outside temperature, so your assistant checks the weather for your town. No charger at home? Add &ldquo;even if it isn&rsquo;t plugged in&rdquo;. And before you rely on a scheduled task, check in your AI app that it may start the heating without waiting for your approval.</div>
-    </div>
-  </section>
-
-  <section id="car-now">
-    <div class="wrap">
-      <h2 class="sec-h">Your car &middot; Right now</h2>
-      <p class="lede">Or just ask when you need to know.</p>
-      <div class="cards">
-        <div class="card">
-          <h3>Before you leave<button class="copy" type="button" data-copy="I&#x27;m leaving in 15 minutes. Warm the car to 21 °C, and tell me if the battery is enough for 120 km." title="Copy prompt" aria-label="Copy prompt: Before you leave"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;I&rsquo;m leaving in 15 minutes. Warm the car to 21 °C, and tell me if the battery is enough for 120 km.&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Enough for the trip?<button class="copy" type="button" data-copy="I&#x27;m driving to [city] and back tomorrow. Is the range enough, or should I charge tonight?" title="Copy prompt" aria-label="Copy prompt: Enough for the trip?"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;I&rsquo;m driving to [city] and back tomorrow. Is the range enough, or should I charge tonight?&rdquo;</p>
-        </div>
-        <div class="card">
-          <h3>Everyday charging<button class="copy" type="button" data-copy="Set my car&#x27;s charge limit to 80%." title="Copy prompt" aria-label="Copy prompt: Everyday charging"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="done">&#10003;</span></button></h3>
-          <p>&ldquo;Set my car&rsquo;s charge limit to 80%.&rdquo;</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
+{PROMPT_SECTIONS}
   <section id="better">
     <div class="wrap">
       <h2 class="sec-h">Better answers</h2>

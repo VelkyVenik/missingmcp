@@ -23,12 +23,13 @@ thread via asyncio.to_thread). Never log a recipient address — provider error
 text is passed through `redact` first.
 """
 from __future__ import annotations
+import html
 import re
 import sqlite3
 import time
 from datetime import datetime, timezone
 import httpx
-from . import store
+from . import mailtext, recap, store
 from .log import log, log_exc, log_warn
 
 BATCH = 10                  # mails per lifespan tick (~60s) — gentle pacing
@@ -75,6 +76,20 @@ def render_text(body: str, unsub_url: str) -> str:
             f"Unsubscribe: {unsub_url}\n")
 
 
+def render(conn, public_url: str, subject: str, body: str, email: str, unsub_url: str,
+           person: recap.Recap | None = None) -> tuple[str, str | None]:
+    """(text, html) of one recipient's mail; html is None for a plain-text campaign.
+    `person` overrides the recipient's own recap (campaign.py test --sample)."""
+    if not mailtext.is_rich(body):
+        return render_text(body, unsub_url), None
+    if person is None and mailtext.needs_recap(body):
+        person = recap.load(conn, email)
+    footer = ("You're getting this because you signed up at MissingMCP (missingmcp.com). "
+              f'<a href="{html.escape(unsub_url)}" style="color:#777777;">Unsubscribe</a>')
+    return (render_text(mailtext.to_text(body, person, public_url), unsub_url),
+            mailtext.to_html(body, person, public_url, subject, footer))
+
+
 def list_unsubscribe_headers(unsub_url: str, reply_to: str) -> dict:
     """RFC 2369 + RFC 8058 one-click headers (Gmail/Yahoo bulk-sender rules)."""
     targets = [f"<{unsub_url}>"]
@@ -84,7 +99,8 @@ def list_unsubscribe_headers(unsub_url: str, reply_to: str) -> dict:
             "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
 
 
-def send(config, to: str, subject: str, text: str, headers: dict | None = None) -> dict:
+def send(config, to: str, subject: str, text: str, headers: dict | None = None,
+         html_body: str | None = None) -> dict:
     """Blocking POST of one mail. Returns the API `result` (delivered / queued /
     permanent_bounces / suppressed_recipients / message_id); raises MailError."""
     payload = {"to": to, "subject": subject, "text": text,
@@ -92,6 +108,8 @@ def send(config, to: str, subject: str, text: str, headers: dict | None = None) 
                         if config.mail_from_name else config.mail_from)}
     if config.mail_reply_to:
         payload["reply_to"] = config.mail_reply_to
+    if html_body:
+        payload["html"] = html_body
     if headers:
         payload["headers"] = headers
     url = f"{config.mail_api_base}/accounts/{config.mail_account_id}/email/sending/send"
@@ -214,11 +232,14 @@ class Mailer:
                 break                                     # rest goes next tick
             email = row["email"]
             url = unsubscribe_url(self._cfg.public_url, row["unsub_token"])
+            # before the claim: a rendering bug must not leave the row `sending`
+            text, html_body = render(conn, self._cfg.public_url, camp["subject"], camp["body"],
+                                     email, url)
             if not store.claim_send(conn, cid, email):
                 continue
             try:
-                result = send(self._cfg, email, camp["subject"], render_text(camp["body"], url),
-                              list_unsubscribe_headers(url, self._cfg.mail_reply_to))
+                result = send(self._cfg, email, camp["subject"], text,
+                              list_unsubscribe_headers(url, self._cfg.mail_reply_to), html_body)
             except MailError as e:
                 error = redact(str(e))
                 if e.maybe_sent:

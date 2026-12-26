@@ -382,3 +382,34 @@ def test_cap_event_logged_again_for_a_different_campaign(tmp_path, api, capsys):
     m.run()                                                 # b: capped → its own event
     caps = [e["campaign"] for e in _events(capsys) if e["event"] == "campaign-daily-cap"]
     assert caps == ["a", "b"]
+
+
+# --- rich campaigns -----------------------------------------------------------
+
+def test_rich_campaign_sends_each_person_their_own_recap(tmp_path, api):
+    conn = _db(tmp_path, people=2)
+    conn.execute("INSERT INTO tool_usage VALUES ('garmin','u0@x.com','get_sleep_data',7,'2026-10-01 10:00:00')")
+    conn.commit()
+    cid = store.create_campaign(conn, "r", "Hello", "Format: rich\n\n{{recap:n}}", "all",
+                                store.campaign_audience(conn, "all"))
+    store.set_campaign_status(conn, cid, "active")
+    mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
+    sent = {c["json"]["to"]: c["json"] for c in api.calls}
+    assert "7 times" in sent["u0@x.com"]["text"] and "7 times" in sent["u0@x.com"]["html"]
+    assert "times" not in sent["u1@x.com"]["text"]
+    assert store.campaign_counts(conn, cid)["sent"] == 2
+
+
+def test_plain_campaign_has_no_html_part(tmp_path, api):
+    conn = _db(tmp_path, people=1)
+    _campaign(conn)
+    mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
+    assert "html" not in api.calls[0]["json"]
+
+
+def test_render_failure_leaves_the_recipient_pending(tmp_path, api, monkeypatch):
+    conn = _db(tmp_path, people=1)
+    cid = _campaign(conn)
+    monkeypatch.setattr(mailer, "render", lambda *a, **k: 1 / 0)
+    mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
+    assert api.calls == [] and store.campaign_counts(conn, cid)["pending"] == 1

@@ -8,6 +8,8 @@ Usage:
         # recipient, most active users first (status: draft)
   python scripts/campaign.py test <slug> --to me@example.com
         # send the rendered mail once to one address (not recorded in the ledger)
+  python scripts/campaign.py test <slug> --to me@example.com --sample average
+        # personal recap of a made-up person: beginner | average | all | none
   python scripts/campaign.py start <slug>      # draft|paused → active: the gateway starts sending
   python scripts/campaign.py pause <slug>      # stop after the current batch
   python scripts/campaign.py status [<slug>]   # counts, sent in last 24h, ETA (no addresses)
@@ -17,7 +19,8 @@ Usage:
   python scripts/campaign.py unsubscribe <email>       # manual opt-out (e.g. a reply)
 
 campaigns/<slug>.txt is plain text: a first line `Subject: ...`, a blank line,
-then the body. The unsubscribe footer is appended automatically.
+then the body. A body starting with `Format: rich` goes out as HTML + text
+(markup: src/missingmcp/mailtext.py). The unsubscribe footer is appended automatically.
 
 DB path resolves like status.py: $DB_PATH, $DATA_DIR/gateway.db, /data, ./.localdata.
 `test` also needs the MAIL_* env (present on the gateway service).
@@ -31,7 +34,7 @@ import sys
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
-from missingmcp import config, mailer, security, store  # noqa: E402
+from missingmcp import config, mailer, recap, security, store  # noqa: E402
 
 CAMPAIGNS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "campaigns")
 
@@ -87,8 +90,10 @@ def cmd_test(conn, args):
     cfg = config.load_config()
     c = _campaign(conn, args.slug)
     url = mailer.unsubscribe_url(cfg.public_url, "test-preview")
-    res = mailer.send(cfg, args.to, c["subject"], mailer.render_text(c["body"], url),
-                      mailer.list_unsubscribe_headers(url, cfg.mail_reply_to))
+    text, html_body = mailer.render(conn, cfg.public_url, c["subject"], c["body"],
+                                    args.to.strip().lower(), url, recap.SAMPLES.get(args.sample))
+    res = mailer.send(cfg, args.to, c["subject"], text,
+                      mailer.list_unsubscribe_headers(url, cfg.mail_reply_to), html_body)
     print(f"test sent: {mailer.classify(res, args.to)} (message_id {res.get('message_id')})")
 
 
@@ -158,6 +163,8 @@ def main(argv=None):
     s = sub.add_parser("test")
     s.add_argument("slug")
     s.add_argument("--to", required=True)
+    s.add_argument("--sample", choices=tuple(recap.SAMPLES), default=None,
+                   help="use a made-up person's recap instead of the recipient's own")
     for name in ("start", "pause", "requeue-unknown", "requeue-failed"):
         sub.add_parser(name).add_argument("slug")
     s = sub.add_parser("status")
