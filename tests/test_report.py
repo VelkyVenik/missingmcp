@@ -62,7 +62,7 @@ def test_active_is_exact_for_a_past_day():
     conn = store.init_db(":memory:")
     store.upsert_account(conn, "garmin", "me@x", "{}", "s" * 40)
     conn.execute("INSERT INTO daily_activity VALUES ('garmin', 'me@x', '2026-07-17')")
-    conn.execute("INSERT INTO tool_usage VALUES ('garmin','me@x','get_x',5,'2026-07-18 08:00:00')")
+    conn.execute("INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) VALUES ('garmin','me@x','get_x',5,'2026-07-18 08:00:00')")
     conn.commit()
     assert report.build_report(conn, NOW)["adapters"]["garmin"]["active"] == 1
 

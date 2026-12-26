@@ -1,3 +1,4 @@
+import sqlite3
 import time
 import pytest
 from missingmcp import store
@@ -511,7 +512,7 @@ def test_usage_buffer_accumulates_until_flush(conn):
 
 def test_usage_buffer_keeps_newest_last_used(conn):
     _accounts(conn, "me@x.cz")
-    conn.execute("INSERT INTO tool_usage VALUES ('garmin','me@x.cz','t',1,'2999-01-01 00:00:00')")
+    conn.execute("INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) VALUES ('garmin','me@x.cz','t',1,'2999-01-01 00:00:00')")
     conn.commit()
     buf = store.UsageBuffer()
     buf.add("garmin", "me@x.cz", "t")
@@ -602,3 +603,33 @@ def test_update_account_blob_never_revives_a_purged_account(tmp_path):
     store.delete_account(conn, "garmin", "a@x.cz")
     store.update_account_blob(conn, "garmin", "a@x.cz", "late rotation", secret)
     assert not store.account_exists(conn, "garmin", "a@x.cz")
+
+
+def test_first_used_is_set_once_and_unknown_for_older_rows(tmp_path):
+    path = str(tmp_path / "old.db")
+    old = sqlite3.connect(path)     # a DB from before the column
+    old.execute("CREATE TABLE tool_usage (adapter TEXT NOT NULL, account_key TEXT NOT NULL, tool TEXT NOT NULL, "
+                "calls INTEGER NOT NULL DEFAULT 0, last_used TEXT, PRIMARY KEY (adapter, account_key, tool))")
+    old.execute("INSERT INTO tool_usage VALUES ('garmin','me@x.cz','old',5,'2026-12-01 10:00:00')")
+    old.execute("PRAGMA user_version = 2")
+    old.commit()
+    old.close()
+    store.init_db(path).close()
+    conn = store.init_db(path)      # a second start is a no-op
+    store.upsert_account(conn, "garmin", "me@x.cz", "blob", SECRET)
+    buf = store.UsageBuffer()
+    for tool in ("old", "buffered"):
+        buf.add("garmin", "me@x.cz", tool)
+        buf.flush(conn)
+    store.record_usage(conn, "garmin", "me@x.cz", "direct")
+    first = lambda: dict(conn.execute("SELECT tool, first_used FROM tool_usage").fetchall())  # noqa: E731
+    assert first()["old"] is None and first()["buffered"] and first()["direct"]
+    conn.execute("UPDATE tool_usage SET first_used='2026-12-28 08:00:00' WHERE tool != 'old'")
+    conn.commit()
+    for tool in ("buffered", "direct"):
+        buf.add("garmin", "me@x.cz", tool)
+        store.record_usage(conn, "garmin", "me@x.cz", tool)
+    buf.flush(conn)
+    assert first() == {"old": None, "buffered": "2026-12-28 08:00:00", "direct": "2026-12-28 08:00:00"}
+    assert conn.execute("SELECT calls FROM tool_usage WHERE tool='buffered'").fetchone()[0] == 3
+    conn.close()

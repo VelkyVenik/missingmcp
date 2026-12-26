@@ -20,7 +20,7 @@ def _conn(tmp_path, tools=(), email="a@x.com", adapter="garmin"):
     conn = store.init_db(str(tmp_path / "gateway.db"))
     store.upsert_account(conn, adapter, email, "{}", SECRET)
     for tool, calls in tools:
-        conn.execute("INSERT INTO tool_usage VALUES (?, ?, ?, ?, '2026-12-01 10:00:00')",
+        conn.execute("INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) VALUES (?, ?, ?, ?, '2026-12-01 10:00:00')",
                      (adapter, email, tool, calls))
     conn.commit()
     return conn
@@ -33,7 +33,7 @@ def _render(conn, email="a@x.com", person=None, body=RICH):
 def test_load_counts_real_tools_of_that_account_only(tmp_path):
     conn = _conn(tmp_path, [("get_sleep_data", 4), ("get_activities", 6), ("tools/list", 50),
                             ("initialize", 9), ("server/discover", 9), ("get_stats", 2)])
-    conn.execute("INSERT INTO tool_usage VALUES ('garmin','b@x.com','get_gear',7,'2026-12-01')")
+    conn.execute("INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) VALUES ('garmin','b@x.com','get_gear',7,'2026-12-01')")
     r = recap.load(conn, "a@x.com")
     assert r.topics == Counter(activities=6, sleep=4)
     assert r.calls == 12 and r.has_car is False
@@ -47,8 +47,8 @@ def test_everyone_gets_a_card_about_them(tmp_path):
     store.add_subscriber(conn, "s@x.com")
     conn.execute("UPDATE accounts SET created_at='2026-11-04 09:00:00'")
     conn.execute("UPDATE subscribers SET created_at='2026-09-12 09:00:00'")
-    conn.execute("INSERT INTO tool_usage VALUES ('whoop','w@x.com','get_recoveries',3,'2026-12-01')")
-    conn.execute("INSERT INTO tool_usage VALUES ('garmin','a@x.com','tools/list',3,'2026-12-01')")
+    conn.execute("INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) VALUES ('whoop','w@x.com','get_recoveries',3,'2026-12-01')")
+    conn.execute("INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) VALUES ('garmin','a@x.com','tools/list',3,'2026-12-01')")
     conn.commit()
     for email, kind, line in (("a@x.com", "new", "You connected Garmin on 4 November, but"),
                               ("w@x.com", "whoop", "You connected WHOOP on 4 November, and"),
