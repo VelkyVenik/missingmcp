@@ -34,7 +34,7 @@ services:
     mem_limit: 6500m
     # The log is the operator record (mmcp logs, the Grok status). json-file
     # logs die with the container — i.e. on every deploy — so it goes to the
-    # host's persistent journal instead (10 GB cap, /etc/systemd/journald.conf.d/
+    # host's persistent journal instead (20 GB cap, /etc/systemd/journald.conf.d/
     # 50-missingmcp.conf), read across deploys by tag: journalctl -t missingmcp-gateway.
     logging:
       driver: journald

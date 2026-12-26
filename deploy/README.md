@@ -57,8 +57,8 @@ network, load; 1-min, 28 days) per hour (1d) or per day.
 The gateway logs to the host's **persistent journal** (compose `logging:
 journald`, tag `missingmcp-gateway`), not to a per-container file: `docker
 logs` history dies with the container on every deploy, the journal spans
-them (`/etc/systemd/journald.conf.d/50-missingmcp.conf`: 10 GB cap, rate limit
-raised for bursts — weeks to months of history). When an OS update needs a
+them (`/etc/systemd/journald.conf.d/50-missingmcp.conf`: 20 GB cap, rate limit
+raised for bursts). When an OS update needs a
 reboot, the host reboots at the next **03:30 UTC** — ~1 min down, the gateway
 gets 30 s to persist tokens, containers come back via `restart:
 unless-stopped`. Cancel a pending one with `sudo shutdown -c`.
