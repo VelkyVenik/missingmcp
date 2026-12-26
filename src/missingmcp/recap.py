@@ -276,10 +276,6 @@ def after_card(r: Recap, base: str, utm: str) -> str:
         if r.kind == "car":
             out += ["And this one works with a BMW too:", f"> {CAR_CHARGE}",
                     f"Do you have a Garmin watch? It works the same way: [connect it here]({base}/garmin?utm_source={utm})."]
-    else:
-        # one line only: few people drive a supported car
-        out.append(f"🚗 **Bonus:** drive a Škoda or a BMW? [Connect your car]({base}/car?utm_source={utm}) "
-                   "and your assistant can check every evening if it needs charging.")
     if r.kind in ("garmin", "whoop", "car"):
         out.append("How do I know this? For each account, I only count which kind of data gets requested, and "
                    "how often. Your questions and your health data aren't stored.")
