@@ -1,9 +1,9 @@
 Subject: Your year in MissingMCP.com
 Format: rich
 
-Hi,
+**Hi, it's Václav from MissingMCP.com 👋**
 
-I'm so glad that more than 11,000 of you now use MissingMCP.com every month. Since July, it has handled almost 6 million requests from your AI assistants.
+I started this in July, and now more than 11,000 of you use it every month. Together, you've made almost 6 million requests. I still can't quite believe it. Thank you!
 
 {{recap:news2701}}
 
@@ -16,6 +16,8 @@ I'm so glad that more than 11,000 of you now use MissingMCP.com every month. Sin
 **Garmin sign-ins that work.** 9 out of 10 now go through when the password is right. In early October it was about half. If Garmin still turns you away, wait a few minutes and try again.
 
 **No more signing in every 90 days.** You now stay connected as long as you keep using it. If you connected before 23 December, you'll be asked to sign in one more time.
+
+**File downloads and GPX are off for now.** I've switched off saving activities as files, and downloading or uploading GPX courses. The way they worked with files on the server wasn't safe enough. Everything else works as before, and I hope to find a safe way to bring them back.
 
 **99.96% uptime** since late October, checked every minute.
 
