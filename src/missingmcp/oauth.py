@@ -174,15 +174,16 @@ def _oauth_hidden_fields(params: dict, csrf_token: str) -> str:
 
 
 def _mail_notice(params: dict) -> str:
-    """The mail notice + opt-out on every credential form. People are told and
-    can refuse where we get their address; the box stays unticked by default,
-    keeps its state across re-renders, and rides in `params` through MFA."""
-    checked = " checked" if params.get("mail_optout") else ""
-    return ('      <div class="mail">We&rsquo;ll email you a few times a year about missingmcp: '
-            'your own stats, tips and news. Unsubscribe anytime. '
-            '<a href="/privacy" target="_blank" rel="noopener">Privacy</a>\n'
-            f'        <label><input type="checkbox" name="mail_optout" value="1"{checked}> '
-            'Don&rsquo;t send me these</label></div>')
+    """The mail notice + choice on every credential form. People are told and
+    can refuse where we get their address: the box starts ticked, unticking it
+    opts out. An unticked box is simply absent from a POST, so `mail_choice`
+    marks that the form offered it. The choice rides in `params` through MFA."""
+    checked = "" if params.get("mail_optout") else " checked"
+    return ('      <div class="mail"><input type="hidden" name="mail_choice" value="1">\n'
+            f'        <label><input type="checkbox" name="mail_ok" value="1"{checked}> '
+            '<span>Email me a few times a year: my own stats, tips and news about missingmcp</span></label>\n'
+            '        Untick if you don&rsquo;t want these. You can also unsubscribe anytime. '
+            '<a href="/privacy" target="_blank" rel="noopener">Privacy</a></div>')
 
 
 def render_authorize(params: dict, csrf_token: str, config, adapter, error: str = "") -> HTMLResponse:
@@ -205,7 +206,8 @@ def _signin_url(adapter, params: dict) -> str:
 
 
 def _oauth_params_from(source) -> dict:
-    optout = {"mail_optout": "1"} if source.get("mail_optout") else {}
+    refused = source.get("mail_choice") and not source.get("mail_ok")
+    optout = {"mail_optout": "1"} if refused or source.get("mail_optout") else {}
     return {
         **optout,
         "client_id": source.get("client_id", ""),
@@ -309,7 +311,7 @@ def _finish(conn, config, params: dict, blob: str, adapter, account_key: str,
                  tokens_revoked=tokens, codes_revoked=codes)
     store.upsert_account(conn, adapter_name, account_key, blob, config.gateway_secret)
     if params.get("mail_optout"):
-        # opt-out only: an unticked box never re-subscribes anyone
+        # opt-out only: a ticked box never re-subscribes anyone
         store.add_unsubscribe(conn, account_key, "signin")
         log("unsubscribe", source="signin")  # never the address
     # The campaign outcome event + the web↔account stitch (spec tickets 03/05):

@@ -195,34 +195,37 @@ def _signin_form(state, cid, **extra):
             "garmin_email": "me@x.cz", "garmin_password": "pw", **extra}
 
 
-def test_signin_form_tells_about_mails_with_an_unticked_opt_out(conn):
+def test_signin_form_offers_mails_with_a_ticked_box(conn):
     client, _ = _authz_app(conn)
     page = client.get("/oauth/authorize", params={
         "client_id": _register(conn), "redirect_uri": "https://claude.ai/cb",
         "state": "xyz", "code_challenge": "abc", "code_challenge_method": "S256"}).text
     assert "few times a year" in page and 'href="/privacy"' in page
-    assert '<input type="checkbox" name="mail_optout" value="1">' in page
+    assert '<input type="checkbox" name="mail_ok" value="1" checked>' in page
 
 
-@pytest.mark.parametrize("ticked", [True, False])
-def test_opt_out_at_signin_is_recorded(conn, ticked):
+@pytest.mark.parametrize("choice, opted_out", [
+    ({"mail_choice": "1", "mail_ok": "1"}, False), ({"mail_choice": "1"}, True),
+    ({}, False)])                      # a form opened before the choice existed
+def test_unticking_the_box_opts_out(conn, choice, opted_out):
     client, state = _authz_app(conn)
-    form = _signin_form(state, _register(conn), **({"mail_optout": "1"} if ticked else {}))
+    form = _signin_form(state, _register(conn), **choice)
     with patch.object(garmin_login, "start_login",
                       return_value=garmin_login.LoginResult(status="ok", tokens_json="{}")), \
          patch.object(garmin_login, "verify_tokens", return_value="V"):
         assert client.post("/oauth/authorize", data=form).status_code == 302
-    assert store.is_unsubscribed(conn, "me@x.cz") is ticked
-    assert store.campaign_audience(conn, "all") == ([] if ticked else ["me@x.cz"])
+    assert store.is_unsubscribed(conn, "me@x.cz") is opted_out
+    assert store.campaign_audience(conn, "all") == ([] if opted_out else ["me@x.cz"])
 
 
-def test_signing_in_again_without_the_tick_keeps_the_opt_out(conn):
+def test_signing_in_again_with_the_box_ticked_keeps_the_opt_out(conn):
     client, state = _authz_app(conn)
     store.add_unsubscribe(conn, "me@x.cz", "link")
     with patch.object(garmin_login, "start_login",
                       return_value=garmin_login.LoginResult(status="ok", tokens_json="{}")), \
          patch.object(garmin_login, "verify_tokens", return_value="V"):
-        client.post("/oauth/authorize", data=_signin_form(state, _register(conn)))
+        client.post("/oauth/authorize", data=_signin_form(
+            state, _register(conn), mail_choice="1", mail_ok="1"))
     assert store.is_unsubscribed(conn, "me@x.cz")
 
 
@@ -230,12 +233,12 @@ def test_opt_out_survives_a_failed_signin_and_mfa(conn):
     client, state = _authz_app(conn)
     cid = _register(conn)
     with patch.object(garmin_login, "start_login", side_effect=garmin_login.GarminLoginError("no", reason="credentials")):
-        page = client.post("/oauth/authorize", data=_signin_form(state, cid, mail_optout="1")).text
-    assert 'name="mail_optout" value="1" checked>' in page
+        page = client.post("/oauth/authorize", data=_signin_form(state, cid, mail_choice="1")).text
+    assert 'name="mail_ok" value="1">' in page               # still unticked
     assert not store.is_unsubscribed(conn, "me@x.cz")        # nothing before a verified sign-in
     with patch.object(garmin_login, "start_login",
                       return_value=garmin_login.LoginResult(status="needs_mfa", pending=("P", "S"))):
-        mfa = client.post("/oauth/authorize", data=_signin_form(state, cid, mail_optout="1")).text
+        mfa = client.post("/oauth/authorize", data=_signin_form(state, cid, mail_choice="1")).text
     with patch.object(garmin_login, "resume_login", return_value="{}"), \
          patch.object(garmin_login, "verify_tokens", return_value="V"):
         client.post("/oauth/authorize", data={
