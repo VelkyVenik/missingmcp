@@ -29,7 +29,6 @@ thread via asyncio.to_thread). Never log a recipient address — provider error
 text is passed through `redact` first.
 """
 from __future__ import annotations
-import html
 import re
 import sqlite3
 import time
@@ -56,6 +55,12 @@ _EMAIL_RE = re.compile(r"[^\s<>\"'@,;:]+@[^\s<>\"'@,;:]+")
 _UTC_FMT = "%Y-%m-%d %H:%M:%S"   # matches SQLite datetime('now')
 
 
+# Postmark swaps this for the recipient's own link. It handles the whole opt-out:
+# the page, the one-click List-Unsubscribe headers and the suppression list, which
+# sync_suppressions copies into our DB. (/unsubscribe serves older mails.)
+UNSUBSCRIBE = "{{{ pm:unsubscribe }}}"
+
+
 class MailError(Exception):
     """A send that did not succeed.
     `maybe_sent`: the request may have reached the provider (timeout, 5xx) —
@@ -76,38 +81,25 @@ def redact(text: str) -> str:
     return _EMAIL_RE.sub("<email>", text)
 
 
-def unsubscribe_url(public_url: str, token: str) -> str:
-    return f"{public_url}/unsubscribe?t={token}"
-
-
-def render_text(body: str, unsub_url: str) -> str:
+def render_text(body: str) -> str:
     """Campaign body + the unsubscribe footer (plain text)."""
     return (f"{body.rstrip()}\n\n--\n"
             "You're getting this because you signed up at MissingMCP (missingmcp.com).\n"
-            f"Unsubscribe: {unsub_url}\n")
+            f"Unsubscribe: {UNSUBSCRIBE}\n")
 
 
-def render(conn, public_url: str, subject: str, body: str, email: str, unsub_url: str,
+def render(conn, public_url: str, subject: str, body: str, email: str,
            person: recap.Recap | None = None) -> tuple[str, str | None]:
     """(text, html) of one recipient's mail; html is None for a plain-text campaign.
     `person` overrides the recipient's own recap (campaign.py test --sample)."""
     if not mailtext.is_rich(body):
-        return render_text(body, unsub_url), None
+        return render_text(body), None
     if person is None and mailtext.needs_recap(body):
         person = recap.load(conn, email)
     footer = ("You're getting this because you signed up at MissingMCP (missingmcp.com). "
-              f'<a href="{html.escape(unsub_url)}" style="color:#777777;">Unsubscribe</a>')
-    return (render_text(mailtext.to_text(body, person, public_url), unsub_url),
+              f'<a href="{UNSUBSCRIBE}" style="color:#777777;">Unsubscribe</a>')
+    return (render_text(mailtext.to_text(body, person, public_url)),
             mailtext.to_html(body, person, public_url, subject, footer))
-
-
-def list_unsubscribe_headers(unsub_url: str, reply_to: str) -> dict:
-    """RFC 2369 + RFC 8058 one-click headers (Gmail/Yahoo bulk-sender rules)."""
-    targets = [f"<{unsub_url}>"]
-    if reply_to:
-        targets.append(f"<mailto:{reply_to}?subject=unsubscribe>")
-    return {"List-Unsubscribe": ", ".join(targets),
-            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
 
 
 def _call(config, method: str, path: str, **kw) -> dict:
@@ -136,7 +128,7 @@ def _call(config, method: str, path: str, **kw) -> dict:
     return data
 
 
-def send(config, to: str, subject: str, text: str, headers: dict | None = None,
+def send(config, to: str, subject: str, text: str,
          html_body: str | None = None) -> dict:
     """Blocking send of one mail: {"status": "sent" | "suppressed", "message_id"}.
     "sent" = accepted; a bounce shows up later (sync_suppressions). Raises MailError."""
@@ -151,8 +143,6 @@ def send(config, to: str, subject: str, text: str, headers: dict | None = None,
         payload["ReplyTo"] = config.mail_reply_to
     if html_body:
         payload["HtmlBody"] = html_body
-    if headers:
-        payload["Headers"] = [{"Name": k, "Value": v} for k, v in headers.items()]
     try:
         data = _call(config, "POST", "/email", json=payload)
     except MailError as e:
@@ -271,15 +261,13 @@ class Mailer:
             if self._monotonic() - started > RUN_BUDGET:
                 break                                     # rest goes next tick
             email = row["email"]
-            url = unsubscribe_url(self._cfg.public_url, row["unsub_token"])
             # before the claim: a rendering bug must not leave the row `sending`
             text, html_body = render(conn, self._cfg.public_url, camp["subject"], camp["body"],
-                                     email, url)
+                                     email)
             if not store.claim_send(conn, cid, email):
                 continue
             try:
-                result = send(self._cfg, email, camp["subject"], text,
-                              list_unsubscribe_headers(url, self._cfg.mail_reply_to), html_body)
+                result = send(self._cfg, email, camp["subject"], text, html_body)
             except MailError as e:
                 error = redact(str(e))
                 if e.maybe_sent:

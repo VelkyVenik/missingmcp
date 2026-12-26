@@ -190,7 +190,7 @@ Set via environment (or `.env`). See [`.env.example`](.env.example).
 | `POSTMARK_STREAM` | no | `broadcast` | Id of a **broadcast** message stream on that server (campaigns don't belong in a transactional stream). |
 | `MAIL_FROM` | no | — | Sender address on a domain verified in Postmark, e.g. `you@news.example.com`. |
 | `MAIL_FROM_NAME` | no | — | Sender display name. |
-| `MAIL_REPLY_TO` | no | — | Where replies go; also the `mailto:` target of the `List-Unsubscribe` header. |
+| `MAIL_REPLY_TO` | no | — | Where replies go. |
 | `MAIL_DAILY_CAP` | no | `180` | Max campaign mails per rolling 24h. Our own pacing: start low, so bounces and complaints show before the whole list is mailed. |
 | `GATEWAY_LOG_FILE` | no | — | If set, tees structured + stdlib logs to this file. |
 | `GATEWAY_LOG_LEVEL` | no | `info` | `debug`\|`info`\|`warning`\|`error`\|`critical`. `debug` is verbose (logs garminconnect/urllib3 internals) — avoid in production. |
@@ -303,14 +303,13 @@ instead of retrying blindly (and counts toward the daily cap). A rejection of
 one address (invalid recipient) retries that address up to 3 times without holding up
 the rest; an account-wide error (bad token, quota, rate limit) charges nobody
 and pauses the mailer for 15 min. An address that unsubscribed is dropped
-right before every send, requeues included. Each mail carries an unsubscribe link plus RFC 8058 one-click
-`List-Unsubscribe` headers (`/unsubscribe` — GET only confirms, POST
-unsubscribes); an opt-out is global and drops the address from every campaign.
-Postmark reports bounces, spam complaints and clicks on its own unsubscribe link
-only later, so the mailer reads the stream's suppression list before sending
-(every 10 min; if it can't, it sends nothing). Opt-outs and complaints become
-global unsubscribes. Postmark adds its own unsubscribe link to a broadcast unless
-its support enables custom unsubscribe handling for the stream; both links work.
+right before every send, requeues included. Postmark
+handles opt-outs: it fills in the unsubscribe link and the one-click
+`List-Unsubscribe` headers, and keeps the stream's suppression list. It also reports
+bounces and spam complaints only later. So the mailer reads that list before sending
+(every 10 min; if it can't, it sends nothing) and turns opt-outs and complaints into
+global unsubscribes, which drop the address from every campaign. Before leaving
+Postmark, export that list. `/unsubscribe` serves mails sent before Postmark.
 People are told about these mails, and can refuse them, on the sign-in form.
 A campaign auto-pauses if hard bounces exceed 5% (judged after 50 sends), or at 3
 or more spam complaints above 0.1%.
