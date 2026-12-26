@@ -27,7 +27,7 @@ def _conn(tmp_path, tools=(), email="a@x.com", adapter="garmin"):
 
 
 def _render(conn, email="a@x.com", person=None, body=RICH):
-    return mailer.render(conn, BASE, "Subj", body, email, f"{BASE}/unsubscribe?t=TOK", person)
+    return mailer.render(conn, BASE, "Subj", body, email, person)
 
 
 def test_load_counts_real_tools_of_that_account_only(tmp_path):
@@ -138,8 +138,8 @@ def test_real_campaign_renders_for_every_kind_of_person(tmp_path, sample):
     p.feed(page)
     assert p.stack == []
     for part in (text, page):
-        assert "{{" not in part and "**" not in part and "](" not in part and "Format:" not in part
-        assert f"{BASE}/unsubscribe?t=TOK" in part
+        assert "{{" not in part.replace(mailer.UNSUBSCRIBE, "") and "**" not in part and "](" not in part and "Format:" not in part
+        assert mailer.UNSUBSCRIBE in part
         assert ("asked missingmcp" in part) is (sample not in ("new", "subscriber"))
     assert ("unlocked!" in text) is recap.SAMPLES[sample].has_car
     assert "<img" not in page and "## " not in text

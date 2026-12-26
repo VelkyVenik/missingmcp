@@ -90,11 +90,9 @@ def cmd_create(conn, args):
 def cmd_test(conn, args):
     cfg = config.load_config()
     c = _campaign(conn, args.slug)
-    url = mailer.unsubscribe_url(cfg.public_url, "test-preview")
     text, html_body = mailer.render(conn, cfg.public_url, c["subject"], c["body"],
-                                    args.to.strip().lower(), url, recap.SAMPLES.get(args.sample))
-    res = mailer.send(cfg, args.to, c["subject"], text,
-                      mailer.list_unsubscribe_headers(url, cfg.mail_reply_to), html_body)
+                                    args.to.strip().lower(), recap.SAMPLES.get(args.sample))
+    res = mailer.send(cfg, args.to, c["subject"], text, html_body)
     print(f"test sent: {res['status']} (message_id {res['message_id']})")
 
 

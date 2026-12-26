@@ -129,7 +129,7 @@ def test_disabled_without_mail_config(tmp_path):
     assert mailer.Mailer(_cfg(tmp_path)).enabled
 
 
-def test_run_sends_a_batch_with_footer_and_unsubscribe_headers(tmp_path, api, capsys):
+def test_run_sends_a_batch_with_the_unsubscribe_footer(tmp_path, api, capsys):
     conn = _db(tmp_path, people=2)
     cid = _campaign(conn)
     mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
@@ -143,12 +143,10 @@ def test_run_sends_a_batch_with_footer_and_unsubscribe_headers(tmp_path, api, ca
     assert body["ReplyTo"] == "me@example.com"
     assert body["MessageStream"] == "broadcast"
     assert body["TrackOpens"] is False and body["TrackLinks"] == "None"
-    token = conn.execute("SELECT unsub_token FROM campaign_sends WHERE email='u0@x.com'").fetchone()[0]
-    url = f"https://gw.example.com/unsubscribe?t={token}"
-    assert body["TextBody"].startswith("Body text.\n\n--\n") and url in body["TextBody"]
-    assert {h["Name"]: h["Value"] for h in body["Headers"]} == {
-        "List-Unsubscribe": f"<{url}>, <mailto:me@example.com?subject=unsubscribe>",
-        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+    # Postmark fills in the link and adds the List-Unsubscribe headers itself
+    assert body["TextBody"].startswith("Body text.\n\n--\n")
+    assert body["TextBody"].endswith("Unsubscribe: {{{ pm:unsubscribe }}}\n")
+    assert "Headers" not in body
 
     assert store.campaign_counts(conn, cid)["sent"] == 2
     assert store.get_campaign(conn, "c1")["status"] == "done"
@@ -448,6 +446,7 @@ def test_rich_campaign_sends_each_person_their_own_recap(tmp_path, api):
     mailer.Mailer(_cfg(tmp_path), clock=lambda: NOW).run()
     sent = {c["json"]["To"]: c["json"] for c in api.calls}
     assert "7 times" in sent["u0@x.com"]["TextBody"] and "7 times" in sent["u0@x.com"]["HtmlBody"]
+    assert 'href="{{{ pm:unsubscribe }}}"' in sent["u0@x.com"]["HtmlBody"]
     assert "times" not in sent["u1@x.com"]["TextBody"]
     assert store.campaign_counts(conn, cid)["sent"] == 2
 

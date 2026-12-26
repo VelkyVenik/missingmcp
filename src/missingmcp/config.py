@@ -61,7 +61,7 @@ class Config:
     mail_api_base: str            # tests override
     mail_from: str                # address on a domain verified in Postmark
     mail_from_name: str
-    mail_reply_to: str            # replies land here; also the mailto: unsubscribe
+    mail_reply_to: str            # replies land here
     mail_daily_cap: int           # campaign mails per rolling 24h
 
 
