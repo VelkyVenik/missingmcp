@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS tool_usage (
     tool        TEXT NOT NULL,
     calls       INTEGER NOT NULL DEFAULT 0,
     last_used   TEXT,
+    first_used  TEXT,                       -- NULL: before 2026-12-27, when this was added
     PRIMARY KEY (adapter, account_key, tool)
 );
 CREATE TABLE IF NOT EXISTS subscribers (
@@ -246,6 +247,11 @@ def init_db(db_path: str) -> sqlite3.Connection:
         if name not in cols:
             conn.execute(f"ALTER TABLE access_tokens ADD COLUMN {name} {sql_type}")
             conn.commit()
+    # ... and before tool_usage knew when a tool was first used. Existing rows stay
+    # NULL ("earlier"): the real date is unknown.
+    if "first_used" not in {r[1] for r in conn.execute("PRAGMA table_info(tool_usage)")}:
+        conn.execute("ALTER TABLE tool_usage ADD COLUMN first_used TEXT")
+        conn.commit()
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS access_tokens_refresh "
                  "ON access_tokens(refresh_hash)")
     conn.commit()
@@ -712,8 +718,8 @@ def cleanup_expired_codes(conn) -> None:
 # contents or any Garmin data.
 def record_usage(conn, adapter: str, account_key: str, tool: str) -> None:
     conn.execute(
-        "INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) "
-        "VALUES (?, ?, ?, 1, datetime('now')) "
+        "INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used, first_used) "
+        "VALUES (?, ?, ?, 1, datetime('now'), datetime('now')) "
         "ON CONFLICT(adapter, account_key, tool) DO UPDATE SET "
         "calls = calls + 1, last_used = datetime('now')",
         (adapter, account_key, tool),
@@ -732,12 +738,12 @@ class UsageBuffer:
     Event-loop-only: no lock."""
 
     def __init__(self) -> None:
-        self._pending: dict[tuple[str, str, str], list] = {}   # key -> [calls, last_used]
+        self._pending: dict[tuple[str, str, str], list] = {}   # key -> [calls, last_used, first_used]
         self._days: set[tuple[str, str, str]] = set()          # (adapter, account, UTC day)
 
     def add(self, adapter: str, account_key: str, tool: str) -> None:
         now = _utc_str(time.time())
-        entry = self._pending.setdefault((adapter, account_key, tool), [0, None])
+        entry = self._pending.setdefault((adapter, account_key, tool), [0, None, now])
         entry[0] += 1
         entry[1] = now
         if is_activity(tool):
@@ -761,13 +767,13 @@ class UsageBuffer:
         days, self._days = self._days, set()
         try:
             conn.executemany(
-                "INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) "
-                "SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS "
+                "INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used, first_used) "
+                "SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS "
                 "(SELECT 1 FROM accounts WHERE adapter=?1 AND account_key=?2) "
                 "ON CONFLICT(adapter, account_key, tool) DO UPDATE SET "
                 "calls = calls + excluded.calls, "
                 "last_used = MAX(COALESCE(last_used, ''), excluded.last_used)",
-                [(*k, calls, last) for k, (calls, last) in batch.items()],
+                [(*k, *entry) for k, entry in batch.items()],
             )
             conn.executemany(
                 "INSERT OR IGNORE INTO daily_activity (adapter, account_key, day) "
@@ -779,10 +785,11 @@ class UsageBuffer:
         except Exception:
             conn.rollback()
             self._days |= days
-            for k, (calls, last) in batch.items():
-                entry = self._pending.setdefault(k, [0, last])
+            for k, (calls, last, first) in batch.items():
+                entry = self._pending.setdefault(k, [0, last, first])
                 entry[0] += calls
                 entry[1] = max(entry[1] or "", last)
+                entry[2] = min(entry[2], first)
             raise
         return len(batch)
 

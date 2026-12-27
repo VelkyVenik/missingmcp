@@ -99,7 +99,7 @@ def test_audience_orders_by_activity_and_excludes_unsubscribed(tmp_path):
             # protocol traffic is not activity: idle@ stays "never active"
             ("idle@x.com", "tools/list", "2026-10-05 09:00:00")]
     for key, tool, last in rows:
-        conn.execute("INSERT INTO tool_usage VALUES ('garmin', ?, ?, 1, ?)", (key, tool, last))
+        conn.execute("INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) VALUES ('garmin', ?, ?, 1, ?)", (key, tool, last))
     conn.commit()
     store.add_unsubscribe(conn, "gone@x.com", "manual")
     store.upsert_account(conn, "car", "driver@x.com", "{}", SECRET)  # car only: never mailed
@@ -438,7 +438,7 @@ def test_cap_event_logged_again_for_a_different_campaign(tmp_path, api, capsys):
 
 def test_rich_campaign_sends_each_person_their_own_recap(tmp_path, api):
     conn = _db(tmp_path, people=2)
-    conn.execute("INSERT INTO tool_usage VALUES ('garmin','u0@x.com','get_sleep_data',7,'2026-10-01 10:00:00')")
+    conn.execute("INSERT INTO tool_usage (adapter, account_key, tool, calls, last_used) VALUES ('garmin','u0@x.com','get_sleep_data',7,'2026-10-01 10:00:00')")
     conn.commit()
     cid = store.create_campaign(conn, "r", "Hello", "Format: rich\n\n{{recap:n}}", "all",
                                 store.campaign_audience(conn, "all"))

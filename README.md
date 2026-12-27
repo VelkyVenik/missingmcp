@@ -317,6 +317,10 @@ Progress is reported **only** as log events — `campaign-batch`,
 `campaign-daily-cap`, `campaign-auto-paused`, `campaign-done`,
 `campaign-send-unknown`, `campaign-run-failed` — never by mail.
 
+To see whether a campaign changed what people use, run `scripts/adoption.py <slug>` about
+30 days after the last mail (`--days 7` for an early look). It reads when each account first
+used each tool (`tool_usage.first_used`, recorded since 2026-12-27) and prints totals only.
+
 **PostHog telemetry** — with `POSTHOG_API_KEY` set (see the env table), the
 gateway also ships analytics to PostHog (EU cloud; design:
 `docs/superpowers/specs/2026-07-20-posthog-telemetry-design.md`):
