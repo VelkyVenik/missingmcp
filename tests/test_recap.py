@@ -62,8 +62,8 @@ def test_everyone_gets_a_card_about_them(tmp_path):
 
 
 @pytest.mark.parametrize("calls, expected", [
-    (144631, "Top 1% by requests"), (876, "Top 10% by requests"), (875, "Top 20% by requests"),
-    (103, "Top 50% by requests"), (102, None), (1, None)])
+    (144631, "Top 1% by requests"), (879, "Top 10% by requests"), (878, "Top 20% by requests"),
+    (105, "Top 50% by requests"), (104, None), (1, None)])
 def test_badge_only_for_the_upper_half(tmp_path, calls, expected):
     assert recap.badge(calls) == expected
     text, page = _render(_conn(tmp_path, [("get_sleep_data", calls)]))
