@@ -13,13 +13,13 @@ from typing import NamedTuple
 from . import store
 from .prompts import ASK_FIRST, CAR_CHARGE, CAR_WARM, FAVORITE, TOPICS
 
-# Snapshot of all 14.3k Garmin accounts on 2026-12-26 — refresh before reusing the
+# Snapshot of all 14.6k Garmin accounts on 2026-12-27 — refresh before reusing the
 # recap: a typical account's share of calls per topic, and the lines in _standing().
-TYPICAL_SHARE = {"activities": .407, "recovery": .199, "sleep": .143, "plan": .086,
-                 "load": .081, "race": .072, "records": .008, "gear": .005}
+TYPICAL_SHARE = {"activities": .409, "recovery": .197, "sleep": .143, "plan": .086,
+                 "load": .080, "race": .072, "records": .008, "gear": .005}
 # Same snapshot: (top N %, requests it takes). The lower half gets no badge — a mail
 # should not tell anyone they are near the bottom.
-RANKS = ((1, 4510), (5, 1566), (10, 876), (20, 421), (30, 242), (40, 158), (50, 103))
+RANKS = ((1, 4491), (5, 1581), (10, 879), (20, 427), (30, 247), (40, 160), (50, 105))
 _MIN_CALLS = 3          # fewer calls than this say nothing about what someone is into
 
 _NEWCOMER_ORDER = ("sleep", "recovery", "activities", "load", "plan", "race", "records", "gear")

@@ -3,7 +3,7 @@ Format: rich
 
 **Hi, it's Václav from MissingMCP.com 👋**
 
-I started this in July, and now more than 11,000 of you use it every month. Together, you've made almost 6 million requests. I still can't quite believe it. Thank you!
+I started this in July, and now almost 12,000 of you use it every month. Together, you've made more than 6 million requests. I still can't quite believe it. Thank you!
 
 {{recap:news2701}}
 
@@ -13,7 +13,7 @@ I started this in July, and now more than 11,000 of you use it every month. Toge
 
 **ChatGPT and Grok.** MissingMCP.com isn't just for Claude, and there are now step-by-step guides for both: [ChatGPT](https://missingmcp.com/garmin/chatgpt?utm_source=news2701) and [Grok](https://missingmcp.com/garmin/grok?utm_source=news2701).
 
-**Garmin sign-ins that work.** 9 out of 10 now go through when the password is right. In early October it was about half. If Garmin still turns you away, wait a few minutes and try again.
+**Garmin sign-ins that work.** Almost 9 out of 10 now go through when the password is right. In early October it was about half. If Garmin still turns you away, wait a few minutes and try again.
 
 **No more signing in every 90 days.** You now stay connected as long as you keep using it. If you connected before 23 December, you'll be asked to sign in one more time.
 
