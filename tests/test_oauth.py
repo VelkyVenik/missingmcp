@@ -119,6 +119,7 @@ def test_authorize_get_renders_form(conn):
     assert "garmin_email" in r.text
     assert "csrf" in r.text
     assert 'action="/garmin/oauth/authorize"' in r.text
+    assert "Claude, ChatGPT or Grok" in r.text and "Anthropic" not in r.text   # any client signs in here
 
 
 def test_authorize_get_rejects_bad_redirect(conn):

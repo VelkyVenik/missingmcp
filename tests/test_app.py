@@ -416,6 +416,8 @@ def test_whoop_states_its_user_cap():
     assert "approval" not in g.lower() # the pending-approval era copy is gone
     assert "100 connected users" in g  # the current user cap
     assert "Full for now" in g         # cap reached 2026-10-26; drop once WHOOP raises it
+    assert "Nothing changes for you" not in g   # a returning member may be refused too
+    assert "{OPERATOR" not in g
 
 
 def test_home_lists_upcoming_connectors(tmp_path):
