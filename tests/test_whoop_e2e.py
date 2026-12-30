@@ -153,7 +153,9 @@ def test_member_cap_shows_full_page_instead_of_sending_to_whoop(fake_whoop, tmp_
     assert r.status_code == 200
     assert "full right now" in r.text and "Session Expired" in r.text
     assert "/whoop/oauth/authorize?" in r.text and "continue=1" in r.text
-    # The link through still reaches WHOOP (an existing member keeps their slot).
+    # WHOOP may refuse returning members too, so the page must not promise a spot.
+    assert "still yours" not in r.text and "turn you" in r.text
+    # The link through still reaches WHOOP.
     r = _authorize(client, reg, {"continue": "1"})
     assert r.status_code == 302
     assert r.headers["location"].startswith(f"http://127.0.0.1:{fake_whoop.port}/oauth/oauth2/auth")

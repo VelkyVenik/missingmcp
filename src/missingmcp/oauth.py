@@ -557,9 +557,10 @@ def _member_cap_page(request, adapter, conn, config) -> HTMLResponse | None:
     tier cap silently — a new member gets "Session Expired" at WHOOP and never
     reaches our callback, so without this the outage is invisible in our logs
     (2026-11-05..12-03). Our account count is only an approximation of the
-    upstream's (a WHOOP-side revoke is noticed at the next refresh), and an
-    already-connected member re-authorizing doesn't take a new slot, so the
-    page links through: `continue=1` skips the gate. Returns None to proceed."""
+    upstream's (a WHOOP-side revoke is noticed at the next refresh), and a returning
+    member may still get in when a slot is free, so the page links through:
+    `continue=1` skips the gate. Don't promise them a slot: at the cap WHOOP
+    seems to refuse returning members too (2026-12). Returns None to proceed."""
     cap = getattr(adapter, "member_cap", 0) or 0
     if not cap or request.query_params.get("continue") == "1":
         return None
@@ -599,7 +600,7 @@ async def authorize_callback(request, adapter, state, conn, config) -> HTMLRespo
     if popped is None:
         log_warn("upstream-oauth-callback", adapter=adapter.name, status="expired")
         return _upstream_error(config, adapter,
-                               "This sign-in link expired — go back to Claude and try connecting again.")
+                               "This sign-in link expired — go back to your AI assistant and try connecting again.")
     _pending, params = popped
     client = store.get_client(conn, params["client_id"])
     if client is None or not security.validate_redirect_uri(params["redirect_uri"],
@@ -611,7 +612,7 @@ async def authorize_callback(request, adapter, state, conn, config) -> HTMLRespo
                  reason=q.get("error", "no_code"))
         _login_failed(adapter, "denied")
         return _upstream_error(config, adapter,
-                               f"{adapter.display_name} declined the connection — go back to Claude and try again.")
+                               f"{adapter.display_name} declined the connection — go back to your AI assistant and try again.")
     try:
         result = await adapter.handle_callback(q)
         # verify is a blocking network step (WhoopAdapter.verify does a 15s
